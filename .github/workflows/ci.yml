@@ -246,6 +246,12 @@ jobs:
       - name: Run ${{ matrix.task }} (${{ matrix.runtime }})
         run: ${{ matrix.command }}
 
+      # A plain node script, not a vitest file, so `pnpm test` does not pick it up.
+      # `!cancelled()`: it still runs, and reports, when the test command above failed.
+      - name: Run the Fly boot script's tests
+        if: ${{ !cancelled() && matrix.task == 'test' && matrix.runtime == 'node' }}
+        run: node scripts/fly/bootstrap-config.test.mjs
+
       - name: Postgres-backed integration suites actually ran
         if: matrix.task == 'test' && matrix.runtime == 'node'
         run: node scripts/ci/assert-pg-integration-ran.mjs "$OPENCLAW_VITEST_REPORT_DIR"
