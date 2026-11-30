@@ -317,7 +317,7 @@ fly ssh console --command "rm /data/openclaw.json"
 
 ### Boot stops: the config cannot be parsed
 
-The boot script (`scripts/fly/bootstrap-config.mjs`) runs before the gateway. If `/data/openclaw.json` exists and cannot be parsed (broken syntax, an empty file, or a top level that is not an object), the script does not replace it. It copies the file to `/data/openclaw.json.replaced-<UTC time>.bak`, logs two `ERROR` lines that name the file and the copy, and exits. The gateway does not start, so the machine stops.
+The boot script (`scripts/fly/bootstrap-config.mjs`) runs before the gateway. If `/data/openclaw.json` exists and cannot be parsed (broken syntax, an empty file, or a top level that is not an object), the script does not replace it. It copies the file to `/data/openclaw.json.replaced-<UTC time>.bak`, logs two `ERROR` lines that name the file and the copy, and exits. The gateway does not start, so the machine restarts a few times and then stops.
 
 `fly logs` shows the two lines. `fly ssh console` needs a running machine, so start the machine with a command that only waits, then fix the file:
 
@@ -332,7 +332,9 @@ fly machine update <machine-id> --command "sleep inf" -y
 fly ssh console --command "ls -lt /data"
 ```
 
-Restore before you delete anything. The gateway keeps its own copies of the config each time it writes it: `/data/openclaw.json.bak` is the newest, then `.bak.1` to `.bak.4`. One of these is usually the last config that worked:
+The waiting machine serves no traffic, so Fly may stop it again after a few minutes. If `fly ssh console` stops working, run `fly machine start <machine-id>` and continue.
+
+Restore before you delete anything. The gateway keeps its own copies of the config each time it writes it: `/data/openclaw.json.bak` is the newest, then `.bak.1` to `.bak.4`. `.bak` holds the config as it was before the gateway's last write, so it can miss the gateway's most recent change (a pairing or a token); it is still usually the best starting point:
 
 ```bash
 fly ssh console --command "cp /data/openclaw.json.bak /data/openclaw.json"

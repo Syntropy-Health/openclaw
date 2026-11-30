@@ -521,19 +521,72 @@ function test_theConfigsOwnEnvBlockCannotSwitchTheCacheTraceOn() {
   }
 
   // No such key: the block is left exactly as it was and nothing is rewritten.
-  for (const block of [{ KEEP_ME: "a", vars: { KEEP_ME_TOO: "b" } }, { vars: {} }, undefined]) {
+  // A value that is not a string (the gateway copies any truthy `vars` value) goes too.
+  fs.writeFileSync(data, JSON.stringify({ plugins, env: { vars: { OPENCLAW_CACHE_TRACE: 1 } } }));
+  runBoot(env);
+  assert(
+    !Object.hasOwn(JSON.parse(fs.readFileSync(data, "utf8")).env.vars, "OPENCLAW_CACHE_TRACE"),
+    "env.vars.OPENCLAW_CACHE_TRACE=1 (a number) is removed",
+  );
+
+  // First boot: a switch in the IMAGE's config is not seeded onto the volume.
+  const seedDir = path.join(tmp, "seed");
+  fs.mkdirSync(seedDir);
+  const seedApp = path.join(seedDir, "app.json");
+  const seedData = path.join(seedDir, "data.json");
+  fs.writeFileSync(
+    seedApp,
+    JSON.stringify({
+      plugins,
+      env: { OPENCLAW_CACHE_TRACE: "1", vars: { OPENCLAW_CACHE_TRACE: "1", KEEP_ME_TOO: "b" } },
+    }),
+  );
+  const seedOut = runBoot({
+    ...process.env,
+    OPENCLAW_APP_CONFIG_PATH: seedApp,
+    OPENCLAW_CONFIG_PATH: seedData,
+  });
+  const seeded = JSON.parse(fs.readFileSync(seedData, "utf8"));
+  assert(
+    !Object.hasOwn(seeded.env, "OPENCLAW_CACHE_TRACE") &&
+      !Object.hasOwn(seeded.env.vars, "OPENCLAW_CACHE_TRACE") &&
+      seeded.env.vars.KEEP_ME_TOO === "b",
+    "first boot: the seeded config does not hold the switch, and keeps the block's other keys",
+  );
+  assert(
+    seedOut.split("\n").filter((line) => line.includes("OPENCLAW_CACHE_TRACE")).length === 1 &&
+      seedOut.includes(
+        `[bootstrap-config] removed OPENCLAW_CACHE_TRACE from the env block of ${seedData}`,
+      ),
+    "first boot: the boot log says it was removed, once",
+  );
+
+  // Shapes that hold no such key, including ones a hand edit can leave: none may be
+  // rewritten, and none may stop the boot.
+  for (const block of [
+    { KEEP_ME: "a", vars: { KEEP_ME_TOO: "b" } },
+    { vars: {} },
+    undefined,
+    null,
+    "x",
+    [],
+    { vars: null },
+    { vars: "x" },
+    { vars: [] },
+  ]) {
     const label = JSON.stringify(block);
     fs.writeFileSync(data, JSON.stringify({ plugins, env: block }));
     const before = fs.readFileSync(data, "utf8");
     const past = new Date(Date.now() - 60_000);
     fs.utimesSync(data, past, past);
     const mtimeBefore = fs.statSync(data).mtimeMs;
-    const out = runBoot(env);
+    const res = bootResult(env);
+    assert(res.code === 0, `env ${label}: the boot succeeds`);
     assert(
       fs.readFileSync(data, "utf8") === before && fs.statSync(data).mtimeMs === mtimeBefore,
       `env ${label}: the config keeps its bytes`,
     );
-    assert(!out.includes("removed OPENCLAW_CACHE_TRACE"), `env ${label}: no removal is logged`);
+    assert(!res.out.includes("removed OPENCLAW_CACHE_TRACE"), `env ${label}: no removal is logged`);
   }
   fs.rmSync(tmp, { recursive: true, force: true });
 }
@@ -672,6 +725,10 @@ function test_anUnparseableConfigFailsTheBootAndIsKept() {
         line.includes(`fix ${data}, or remove it`) && keptPath !== "" && line.includes(keptPath),
     ),
     "unparseable config: one line says what to do and names the file and the copy",
+  );
+  assert(
+    lines.some((line) => line.includes(`${data}.bak*`) && line.includes("docs/install/fly.md")),
+    "unparseable config: the line names the gateway's own copies and the docs entry",
   );
   assert(!res.out.includes("operator-owned"), "unparseable config: no file content in the log");
   assert(!res.out.includes("seeded"), "unparseable config: nothing is seeded");
@@ -1028,13 +1085,17 @@ function test_warnsWhenTheConfigUsesAnInclude() {
     "top level": { $include: "./more.json5", plugins },
     diagnostics: { plugins, diagnostics: { $include: "./diag.json5" } },
     cacheTrace: { plugins, diagnostics: { cacheTrace: { $include: "./trace.json5" } } },
+    env: { plugins, env: { $include: "./env.json5" } },
+    "env.vars": { plugins, env: { vars: { $include: "./vars.json5" } } },
   };
   for (const [label, config] of Object.entries(shapes)) {
     fs.writeFileSync(data, JSON.stringify(config, null, 2));
     const res = bootResult(env);
     assert(res.code === 0, `include at ${label}: boot succeeds`);
     assert(
-      res.out.includes("WARN") && res.out.includes("$include"),
+      res.out.includes("WARN") &&
+        res.out.includes("$include") &&
+        res.out.includes("diagnostics or env block"),
       `include at ${label}: the log warns that the included block is not covered`,
     );
   }

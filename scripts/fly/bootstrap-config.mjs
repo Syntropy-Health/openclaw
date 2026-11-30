@@ -41,9 +41,9 @@
  *   user, such as root, owned it). Its permission bits are kept.
  *
  * Not covered:
- * - A `diagnostics` block pulled in through the config's `$include` mechanism is not read
- *   here (the gateway resolves includes; this script does not), so the forced key below
- *   does not reach it. The script logs a warning when it sees one.
+ * - A `diagnostics` or `env` block pulled in through the config's `$include` mechanism is
+ *   not read here (the gateway resolves includes; this script does not), so the forced key
+ *   and the removed switch below do not reach it. The script logs a warning when it sees one.
  * - JSON5 accepts `Infinity` and `NaN`; plain JSON does not, so on any rewrite such a value
  *   becomes `null`. The copy made before that rewrite holds the original.
  *
@@ -267,9 +267,12 @@ const CACHE_TRACE_ENV_SWITCH = "OPENCLAW_CACHE_TRACE";
 
 /**
  * Remove the cache trace switch from the config's `env` block (`env.<KEY>` and
- * `env.vars.<KEY>`, the two places the gateway reads). Any value is removed: with the key
- * gone the trace follows diagnostics.cacheTrace.enabled, which is forced off above. An
- * absent key stays absent, and every other key of the block is untouched.
+ * `env.vars.<KEY>`, the two places the gateway reads in this file). Any value is removed:
+ * with the key gone the trace follows diagnostics.cacheTrace.enabled, which is forced off
+ * above. An absent key stays absent, and every other key of the block is untouched.
+ *
+ * Not covered: an `env` block the config pulls in with `$include` (this script does not
+ * resolve includes; it warns when it sees one).
  *
  * Mutates `config`. Returns true when it changed it.
  */
@@ -359,11 +362,13 @@ function main() {
   if (
     holdsInclude(dataConfig) ||
     holdsInclude(dataConfig.diagnostics) ||
-    holdsInclude(dataConfig.diagnostics?.cacheTrace)
+    holdsInclude(dataConfig.diagnostics?.cacheTrace) ||
+    holdsInclude(dataConfig.env) ||
+    holdsInclude(dataConfig.env?.vars)
   ) {
     log(
-      `WARN: ${DATA_CONFIG} uses $include; an included diagnostics block is not read here, ` +
-        `so the cache trace switch is not forced off inside it`,
+      `WARN: ${DATA_CONFIG} uses $include; an included diagnostics or env block is not read ` +
+        `here, so the cache trace switch is not forced off inside it`,
     );
   }
 
