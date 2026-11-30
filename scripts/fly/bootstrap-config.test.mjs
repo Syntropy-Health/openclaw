@@ -510,11 +510,14 @@ function test_theConfigsOwnEnvBlockCannotSwitchTheCacheTraceOn() {
       after.env.KEEP_ME === "a" && after.env.vars.KEEP_ME_TOO === "b",
       `value ${JSON.stringify(value)}: the other env keys survive`,
     );
+    // The whole line is pinned, so it can carry the key's name and the path and nothing else.
+    const removalLines = out.split("\n").filter((line) => line.includes("OPENCLAW_CACHE_TRACE"));
     assert(
-      out.includes("removed OPENCLAW_CACHE_TRACE from the env block"),
-      `value ${JSON.stringify(value)}: the boot log says it was removed`,
+      removalLines.length === 1 &&
+        removalLines[0] ===
+          `[bootstrap-config] removed OPENCLAW_CACHE_TRACE from the env block of ${data}`,
+      `value ${JSON.stringify(value)}: the boot log says it was removed, and holds no value`,
     );
-    assert(!out.includes(`=${value}`), `value ${JSON.stringify(value)}: the log holds no value`);
   }
 
   // No such key: the block is left exactly as it was and nothing is rewritten.

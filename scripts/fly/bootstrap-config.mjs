@@ -49,6 +49,7 @@
  *
  * One key is forced, not synced: `diagnostics.cacheTrace.enabled` is set to false whenever
  * the config holds it on (see forceCacheTraceOff).
+ * The same switch in the config's own `env` block is removed (see removeCacheTraceEnvSwitch).
  */
 
 import crypto from "node:crypto";
@@ -242,8 +243,11 @@ function holdsInclude(value) {
  * shows that it is on. Any value other than `false` becomes `false`; an absent key stays
  * absent (absent means off). The rest of `diagnostics` is untouched.
  *
- * The OPENCLAW_CACHE_TRACE environment variable is NOT affected: it still wins over the
- * config, and stays a deliberate, visible operator switch.
+ * The OPENCLAW_CACHE_TRACE environment variable still wins over the config. Set on the
+ * machine (the process environment, or the `.env` file in the state directory) it stays a
+ * deliberate operator switch, and this script does not touch it. Set inside the config's
+ * own `env` block it is the same hidden switch as the key above, because the gateway
+ * copies that block into its environment: see removeCacheTraceEnvSwitch.
  *
  * Mutates `config`. Returns true when it changed it.
  */
@@ -259,6 +263,40 @@ function forceCacheTraceOff(config) {
   return true;
 }
 
+const CACHE_TRACE_ENV_SWITCH = "OPENCLAW_CACHE_TRACE";
+
+/**
+ * Remove the cache trace switch from the config's `env` block (`env.<KEY>` and
+ * `env.vars.<KEY>`, the two places the gateway reads). Any value is removed: with the key
+ * gone the trace follows diagnostics.cacheTrace.enabled, which is forced off above. An
+ * absent key stays absent, and every other key of the block is untouched.
+ *
+ * Mutates `config`. Returns true when it changed it.
+ */
+function removeCacheTraceEnvSwitch(config) {
+  const block = config?.env;
+  if (!block || typeof block !== "object" || Array.isArray(block)) {
+    return false;
+  }
+  let removed = false;
+  if (Object.hasOwn(block, CACHE_TRACE_ENV_SWITCH)) {
+    delete block[CACHE_TRACE_ENV_SWITCH];
+    removed = true;
+  }
+  const vars = block.vars;
+  if (vars && typeof vars === "object" && !Array.isArray(vars)) {
+    if (Object.hasOwn(vars, CACHE_TRACE_ENV_SWITCH)) {
+      delete vars[CACHE_TRACE_ENV_SWITCH];
+      removed = true;
+    }
+  }
+  return removed;
+}
+
+function logCacheTraceEnvSwitchRemoved(filePath) {
+  log(`removed ${CACHE_TRACE_ENV_SWITCH} from the env block of ${filePath}`);
+}
+
 function logCacheTraceForced(filePath) {
   log(`cache trace was on in ${filePath}: set diagnostics.cacheTrace.enabled to false`);
 }
@@ -272,6 +310,7 @@ function main() {
   const appConfig = readJson(APP_CONFIG);
   // Covers the first-boot seed below: a seeded config never starts with the trace on.
   const seedTraceForced = forceCacheTraceOff(appConfig);
+  const seedEnvSwitchRemoved = removeCacheTraceEnvSwitch(appConfig);
   const dataDir = path.dirname(DATA_CONFIG);
   if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
@@ -282,6 +321,9 @@ function main() {
     log(`seeded ${DATA_CONFIG} from ${APP_CONFIG} (first boot)`);
     if (seedTraceForced) {
       logCacheTraceForced(DATA_CONFIG);
+    }
+    if (seedEnvSwitchRemoved) {
+      logCacheTraceEnvSwitchRemoved(DATA_CONFIG);
     }
     return;
   }
@@ -305,7 +347,8 @@ function main() {
     log(`ERROR: ${DATA_CONFIG} cannot be parsed (${parseError}). The gateway is not started.`);
     log(
       `ERROR: fix ${DATA_CONFIG}, or remove it to start from the image's config; ` +
-        `a copy of it is at ${backupPath}`,
+        `a copy of it is at ${backupPath}. Earlier copies the gateway made are ` +
+        `${DATA_CONFIG}.bak*; steps: docs/install/fly.md, "Boot stops: the config cannot be parsed"`,
     );
     process.exitCode = 1;
     return;
@@ -393,6 +436,7 @@ function main() {
   }
 
   const traceForced = forceCacheTraceOff(dataConfig);
+  const envSwitchRemoved = removeCacheTraceEnvSwitch(dataConfig);
 
   // Write only when the content changes: an unchanged config keeps its bytes and
   // mtime, so a reboot is idempotent (CTO #13223).
@@ -418,6 +462,9 @@ function main() {
   writeConfigAtomic(next, { replace: true });
   if (traceForced) {
     logCacheTraceForced(DATA_CONFIG);
+  }
+  if (envSwitchRemoved) {
+    logCacheTraceEnvSwitchRemoved(DATA_CONFIG);
   }
   const allowCount = appConfig.plugins?.allow?.length ?? 0;
   const entriesCount = Object.keys(appConfig.plugins?.entries ?? {}).length;

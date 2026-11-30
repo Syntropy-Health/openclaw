@@ -315,6 +315,39 @@ fly sftp shell
 fly ssh console --command "rm /data/openclaw.json"
 ```
 
+### Boot stops: the config cannot be parsed
+
+The boot script (`scripts/fly/bootstrap-config.mjs`) runs before the gateway. If `/data/openclaw.json` exists and cannot be parsed (broken syntax, an empty file, or a top level that is not an object), the script does not replace it. It copies the file to `/data/openclaw.json.replaced-<UTC time>.bak`, logs two `ERROR` lines that name the file and the copy, and exits. The gateway does not start, so the machine stops.
+
+`fly logs` shows the two lines. `fly ssh console` needs a running machine, so start the machine with a command that only waits, then fix the file:
+
+```bash
+# Get machine ID
+fly machines list
+
+# Start the machine without the boot script or the gateway
+fly machine update <machine-id> --command "sleep inf" -y
+
+# See which copies exist (newest first)
+fly ssh console --command "ls -lt /data"
+```
+
+Restore before you delete anything. The gateway keeps its own copies of the config each time it writes it: `/data/openclaw.json.bak` is the newest, then `.bak.1` to `.bak.4`. One of these is usually the last config that worked:
+
+```bash
+fly ssh console --command "cp /data/openclaw.json.bak /data/openclaw.json"
+```
+
+If none of them is usable, fix the broken file by hand (the `.replaced-*.bak` copy holds its exact bytes), or remove `/data/openclaw.json` so the next boot seeds it from the image. Removing it discards every setting made on this machine, so do that last.
+
+Then put the normal command back. `fly deploy` resets it to the one in `fly.toml`; without a deploy:
+
+```bash
+fly machine update <machine-id> --command "sh -c 'node /app/scripts/fly/bootstrap-config.mjs && exec node dist/index.js gateway --allow-unconfigured --port 3000 --bind lan'" -y
+```
+
+A config with comments or trailing commas is valid: the gateway and the boot script both read it as JSON5.
+
 ### State Not Persisting
 
 If you lose credentials or sessions after a restart, the state dir is writing to the container filesystem.
