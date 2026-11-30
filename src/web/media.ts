@@ -67,6 +67,12 @@ async function assertLocalMediaAllowed(
     // age). Resolve the directory's links so such a path is still judged against the roots
     // by where it really is, and the read below can report the file as unavailable.
     const absolute = path.resolve(mediaPath);
+    // A link whose target is missing would be judged here by where the link sits, and the
+    // read would follow it if the target appeared in between. Refuse it.
+    const link = await fs.lstat(absolute).catch(() => null);
+    if (link?.isSymbolicLink()) {
+      throw new Error("Local media path is a symbolic link that does not resolve.");
+    }
     try {
       resolved = path.join(await fs.realpath(path.dirname(absolute)), path.basename(absolute));
     } catch {

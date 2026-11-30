@@ -39,6 +39,28 @@ describe("loading a local media file that is gone", () => {
     expect(media.buffer.toString("utf8")).toBe("hello");
   });
 
+  it.skipIf(process.platform === "win32")(
+    "a dangling symbolic link inside an allowed root is refused, with no path in the message",
+    async () => {
+      const outside = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-media-outside-"));
+      const link = path.join(dir, "dangling.jpg");
+      await fs.symlink(path.join(outside, "appears-later.jpg"), link);
+      const run = loadWebMedia(link, { localRoots: [dir] });
+      const message = await run.then(
+        () => "",
+        (err: unknown) => (err instanceof Error ? err.message : String(err)),
+      );
+      expect(message).toContain("symbolic link");
+      expect(message).not.toContain(dir);
+      expect(message).not.toContain(outside);
+      // The target appearing afterwards must not make the same path readable.
+      await fs.writeFile(path.join(outside, "appears-later.jpg"), "outside the root");
+      await expect(loadWebMedia(link, { localRoots: [dir] })).rejects.toThrow();
+      await fs.rm(link, { force: true });
+      await fs.rm(outside, { recursive: true, force: true });
+    },
+  );
+
   it("another read failure is not reported as a removed file", async () => {
     const aDirectory = path.join(dir, "a-directory.jpg");
     await fs.mkdir(aDirectory);
