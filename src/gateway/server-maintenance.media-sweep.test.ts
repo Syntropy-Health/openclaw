@@ -153,4 +153,33 @@ describe("gateway maintenance sweeps the media store on a timer", () => {
     expect(logError).toHaveBeenCalledTimes(1);
     stop();
   });
+  it("the stall time is ten minutes", () => {
+    expect(MEDIA_SWEEP_STALL_MS).toBe(10 * 60_000);
+  });
+
+  it("sweeps that never finish are not replaced without limit", async () => {
+    cleanOldMedia.mockImplementation(() => new Promise<void>(() => {}));
+    const { stop, logError } = start();
+    // An hour of ticks with nothing ever settling: the first sweep and one replacement.
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(cleanOldMedia).toHaveBeenCalledTimes(2);
+    // One line per stalled sweep, not one per tick.
+    expect(logError.mock.calls).toEqual([
+      ["media sweep failed: stalled"],
+      ["media sweep failed: stalled"],
+    ]);
+    stop();
+  });
+
+  it("a rejection that is not an Error is logged without its text", async () => {
+    cleanOldMedia.mockImplementation(async () => {
+      // oxlint-disable-next-line typescript/only-throw-error
+      throw "a string that names /private/place";
+    });
+    const { stop, logError } = start();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(logError).toHaveBeenCalledWith("media sweep failed: error");
+    expect(logError.mock.calls.flat().join(" ")).not.toContain("/private/place");
+    stop();
+  });
 });

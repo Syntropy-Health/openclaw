@@ -17,7 +17,7 @@ vi.mock("./store.js", async (importOriginal) => {
 });
 
 const { startMediaServer } = await import("./server.js");
-const { MEDIA_MAX_BYTES } = await import("./store.js");
+const { MEDIA_MAX_BYTES, MEDIA_SWEEP_DEPTH_SUBDIRS } = await import("./store.js");
 
 async function waitForFileRemoval(filePath: string, maxTicks = 1000) {
   for (let tick = 0; tick < maxTicks; tick += 1) {
@@ -98,5 +98,12 @@ describe("media server", () => {
     const res = await fetch(`http://127.0.0.1:${port}/media/big`);
     expect(res.status).toBe(413);
     expect(await res.text()).toBe("too large");
+  });
+  it("its own timed sweep uses the server's age and the subdirectory depth", async () => {
+    await vi.waitFor(() => expect(cleanOldMedia).toHaveBeenCalled(), { timeout: 5_000 });
+    for (const call of cleanOldMedia.mock.calls) {
+      expect(call).toEqual([1_000, MEDIA_SWEEP_DEPTH_SUBDIRS]);
+    }
+    expect(MEDIA_SWEEP_DEPTH_SUBDIRS).toBe(1);
   });
 });

@@ -68,7 +68,27 @@ describe("media store timed sweep", () => {
     expect(fsSync.existsSync(cached)).toBe(false);
     // The stated depth: nothing in this repository writes below it.
     expect(fsSync.existsSync(tooDeep)).toBe(true);
-    expect(fsSync.existsSync(cache)).toBe(true); // a directory is never removed
+    expect(fsSync.existsSync(cache)).toBe(true);
+    await fs.rm(path.join(store.getMediaDir(), "remote-cache"), { recursive: true, force: true });
+  });
+
+  it("an empty directory is never removed, however old", async () => {
+    const emptied = path.join(store.getMediaDir(), "emptied-by-the-sweep");
+    const session = path.join(store.getMediaDir(), "remote-cache", "an-old-session");
+    await fs.mkdir(emptied, { recursive: true });
+    await fs.mkdir(session, { recursive: true });
+    const old = new Date(Date.now() - store.MEDIA_TIMED_SWEEP_TTL_MS - 5_000);
+    const onlyFile = path.join(emptied, "only-file.jpg");
+    await fs.writeFile(onlyFile, "x", { mode: 0o600 });
+    await fs.utimes(onlyFile, old, old);
+    await fs.utimes(session, old, old);
+    await store.cleanOldMedia(store.MEDIA_TIMED_SWEEP_TTL_MS, store.MEDIA_TIMED_SWEEP_DEPTH);
+    expect(fsSync.existsSync(onlyFile)).toBe(false); // control: the sweep ran here
+    await fs.utimes(emptied, old, old);
+    await store.cleanOldMedia(store.MEDIA_TIMED_SWEEP_TTL_MS, store.MEDIA_TIMED_SWEEP_DEPTH);
+    expect(fsSync.statSync(emptied).isDirectory()).toBe(true);
+    expect(fsSync.statSync(session).isDirectory()).toBe(true);
+    await fs.rm(emptied, { recursive: true, force: true });
     await fs.rm(path.join(store.getMediaDir(), "remote-cache"), { recursive: true, force: true });
   });
 
@@ -95,7 +115,8 @@ describe("media store timed sweep", () => {
   it.skipIf(process.platform === "win32")(
     "a symbolic link is never followed: its target outside the store is untouched",
     async () => {
-      const outside = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-media-outside-"));
+      // Under `home`, so afterAll removes it even when an assertion below fails.
+      const outside = await fs.mkdtemp(path.join(home, "outside-the-store-"));
       const old = new Date(Date.now() - store.MEDIA_TIMED_SWEEP_TTL_MS - 5_000);
       const victim = path.join(outside, "not-media.txt");
       await fs.writeFile(victim, "keep me");

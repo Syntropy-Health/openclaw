@@ -16,8 +16,9 @@ const DEFAULT_TTL_MS = 2 * 60 * 1000; // 2 minutes
 /**
  * Age at which the gateway's maintenance timer removes a stored file. That timer is the
  * sweep a running gateway relies on: `saveMediaBuffer`, which every channel uses, does not
- * sweep. A removed file cannot be read again, so this is also how long a stored file stays
- * readable by a later turn.
+ * sweep. A removed file cannot be read again, so this is the longest a stored file stays
+ * readable by a later turn. The sweeps on a save from a URL or path and on the media host
+ * server's timer use DEFAULT_TTL_MS, so where those run a file can go sooner.
  */
 export const MEDIA_TIMED_SWEEP_TTL_MS = 30 * 60 * 1000; // 30 minutes
 type RequestImpl = typeof httpRequest;

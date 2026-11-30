@@ -19,6 +19,8 @@ import { setBroadcastHealthUpdate } from "./server/health-state.js";
 
 /** A media sweep still running after this long is treated as stalled (see runMediaSweep). */
 export const MEDIA_SWEEP_STALL_MS = 10 * 60_000;
+/** How many media sweeps may be left running at once: the stalled one and its replacement. */
+export const MEDIA_SWEEP_MAX_UNSETTLED = 2;
 
 export function startGatewayMaintenanceTimers(params: {
   broadcast: (
@@ -98,19 +100,35 @@ export function startGatewayMaintenanceTimers(params: {
   // saved file is gone within MEDIA_TIMED_SWEEP_TTL_MS plus one tick of gateway uptime.
   // The first pass covers files a previous process left on disk. One sweep at a time: a
   // tick that finds the previous sweep still running is skipped. A sweep that has not
-  // finished after MEDIA_SWEEP_STALL_MS is logged once and no longer blocks the next one.
+  // finished after MEDIA_SWEEP_STALL_MS is logged once and stops blocking the next one,
+  // but at most MEDIA_SWEEP_MAX_UNSETTLED sweeps are ever left running: beyond that the
+  // ticks are skipped until one settles.
   let mediaSweepStartedAt: number | null = null;
+  let mediaSweepStallLogged = false;
   let mediaSweepRun = 0;
+  let mediaSweepsUnsettled = 0;
   const runMediaSweep = () => {
     const now = Date.now();
     if (mediaSweepStartedAt !== null) {
+      if (now < mediaSweepStartedAt) {
+        // The clock stepped back: measure the stall from here, not from a future time.
+        mediaSweepStartedAt = now;
+      }
       if (now - mediaSweepStartedAt < MEDIA_SWEEP_STALL_MS) {
         return;
       }
-      params.logHealth.error("media sweep failed: stalled");
+      if (!mediaSweepStallLogged) {
+        mediaSweepStallLogged = true;
+        params.logHealth.error("media sweep failed: stalled");
+      }
+      if (mediaSweepsUnsettled >= MEDIA_SWEEP_MAX_UNSETTLED) {
+        return;
+      }
     }
     mediaSweepStartedAt = now;
+    mediaSweepStallLogged = false;
     mediaSweepRun += 1;
+    mediaSweepsUnsettled += 1;
     const run = mediaSweepRun;
     void cleanOldMedia(MEDIA_TIMED_SWEEP_TTL_MS, MEDIA_TIMED_SWEEP_DEPTH)
       .catch((err: unknown) => {
@@ -120,6 +138,7 @@ export function startGatewayMaintenanceTimers(params: {
         params.logHealth.error(`media sweep failed: ${label}`);
       })
       .finally(() => {
+        mediaSweepsUnsettled -= 1;
         // A stalled sweep that settles late must not clear a newer sweep's mark.
         if (run === mediaSweepRun) {
           mediaSweepStartedAt = null;
