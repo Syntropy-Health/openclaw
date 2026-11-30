@@ -472,6 +472,69 @@ function test_forcesCacheTraceOffOnTheDataConfig() {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
+function test_theConfigsOwnEnvBlockCannotSwitchTheCacheTraceOn() {
+  process.stdout.write("test_theConfigsOwnEnvBlockCannotSwitchTheCacheTraceOn\n");
+  const tmp = setupTmp();
+  const app = path.join(tmp, "app.json");
+  const data = path.join(tmp, "data.json");
+  const env = { ...process.env, OPENCLAW_APP_CONFIG_PATH: app, OPENCLAW_CONFIG_PATH: data };
+  const plugins = { allow: ["syntropy"], entries: {} };
+  fs.writeFileSync(app, JSON.stringify({ plugins }));
+
+  // The gateway copies the config's `env` block into its environment, where this switch
+  // wins over diagnostics.cacheTrace.enabled. Both places it reads are cleared, whatever
+  // the value; the other keys of the block survive.
+  for (const value of ["1", "true", "0"]) {
+    fs.writeFileSync(
+      data,
+      JSON.stringify({
+        plugins,
+        env: {
+          OPENCLAW_CACHE_TRACE: value,
+          KEEP_ME: "a",
+          vars: { OPENCLAW_CACHE_TRACE: value, KEEP_ME_TOO: "b" },
+        },
+      }),
+    );
+    const out = runBoot(env);
+    const after = JSON.parse(fs.readFileSync(data, "utf8"));
+    assert(
+      !Object.hasOwn(after.env, "OPENCLAW_CACHE_TRACE"),
+      `env.OPENCLAW_CACHE_TRACE=${JSON.stringify(value)} is removed`,
+    );
+    assert(
+      !Object.hasOwn(after.env.vars, "OPENCLAW_CACHE_TRACE"),
+      `env.vars.OPENCLAW_CACHE_TRACE=${JSON.stringify(value)} is removed`,
+    );
+    assert(
+      after.env.KEEP_ME === "a" && after.env.vars.KEEP_ME_TOO === "b",
+      `value ${JSON.stringify(value)}: the other env keys survive`,
+    );
+    assert(
+      out.includes("removed OPENCLAW_CACHE_TRACE from the env block"),
+      `value ${JSON.stringify(value)}: the boot log says it was removed`,
+    );
+    assert(!out.includes(`=${value}`), `value ${JSON.stringify(value)}: the log holds no value`);
+  }
+
+  // No such key: the block is left exactly as it was and nothing is rewritten.
+  for (const block of [{ KEEP_ME: "a", vars: { KEEP_ME_TOO: "b" } }, { vars: {} }, undefined]) {
+    const label = JSON.stringify(block);
+    fs.writeFileSync(data, JSON.stringify({ plugins, env: block }));
+    const before = fs.readFileSync(data, "utf8");
+    const past = new Date(Date.now() - 60_000);
+    fs.utimesSync(data, past, past);
+    const mtimeBefore = fs.statSync(data).mtimeMs;
+    const out = runBoot(env);
+    assert(
+      fs.readFileSync(data, "utf8") === before && fs.statSync(data).mtimeMs === mtimeBefore,
+      `env ${label}: the config keeps its bytes`,
+    );
+    assert(!out.includes("removed OPENCLAW_CACHE_TRACE"), `env ${label}: no removal is logged`);
+  }
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
 function test_aSeededConfigNeverStartsWithTheCacheTraceOn() {
   process.stdout.write("test_aSeededConfigNeverStartsWithTheCacheTraceOn\n");
   const tmp = setupTmp();
@@ -1006,6 +1069,7 @@ test_syncsAgentIdentityKeysOnly();
 test_syncsResponsesImageLimitsOnly();
 test_operatorImageKeysSurviveAndAbsentAppKeyIsANoop();
 test_forcesCacheTraceOffOnTheDataConfig();
+test_theConfigsOwnEnvBlockCannotSwitchTheCacheTraceOn();
 test_aSeededConfigNeverStartsWithTheCacheTraceOn();
 test_aCommentedConfigTheGatewayAcceptsIsKept();
 test_anUnparseableConfigFailsTheBootAndIsKept();
