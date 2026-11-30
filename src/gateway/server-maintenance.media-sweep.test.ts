@@ -2,10 +2,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const cleanOldMedia = vi.fn(async (_ttlMs?: number) => {});
-vi.mock("../media/store.js", () => ({
+// Only the sweep is replaced: the age constant is the store's real export, so a change to
+// it reaches this test through the wiring.
+vi.mock("../media/store.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../media/store.js")>()),
   cleanOldMedia,
-  MEDIA_TIMED_SWEEP_TTL_MS: 30 * 60_000,
 }));
+const { MEDIA_TIMED_SWEEP_TTL_MS } = await import("../media/store.js");
 vi.mock("../config/sessions/transcript-retention.js", () => ({
   createTranscriptRetentionRunner: () => ({ maybeRun: vi.fn() }),
 }));
@@ -46,24 +49,28 @@ describe("gateway maintenance sweeps the media store on a timer", () => {
   });
   afterEach(() => vi.useRealTimers());
 
-  it("first sweep about 30s after start, then on every 60s tick, with no other call", () => {
+  // The async advance lets each sweep settle before the next tick, as it does in a running
+  // gateway; a sweep that has not settled makes the next tick skip (tested below).
+  it("first sweep about 30s after start, then on every 60s tick, with no other call", async () => {
     const { stop } = start();
     expect(cleanOldMedia).toHaveBeenCalledTimes(0); // off the startup path
-    vi.advanceTimersByTime(30_000);
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(cleanOldMedia).toHaveBeenCalledTimes(0); // not before about 30s
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(cleanOldMedia).toHaveBeenCalledTimes(1);
-    vi.advanceTimersByTime(30_000); // 60s: first tick
+    await vi.advanceTimersByTimeAsync(30_000); // 60s: first tick
     expect(cleanOldMedia).toHaveBeenCalledTimes(2);
-    vi.advanceTimersByTime(60_000);
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(cleanOldMedia).toHaveBeenCalledTimes(3);
     stop();
   });
 
-  it("every sweep uses the timed-sweep age, not the store's short default", () => {
+  it("every sweep uses the timed-sweep age, not the store's short default", async () => {
     const { stop } = start();
-    vi.advanceTimersByTime(150_000);
-    expect(cleanOldMedia.mock.calls.length).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(150_000);
+    expect(cleanOldMedia.mock.calls.length).toBe(3);
     for (const call of cleanOldMedia.mock.calls) {
-      expect(call).toEqual([30 * 60_000]);
+      expect(call).toEqual([MEDIA_TIMED_SWEEP_TTL_MS]);
     }
     stop();
   });
@@ -73,13 +80,46 @@ describe("gateway maintenance sweeps the media store on a timer", () => {
       throw new Error("boom");
     });
     const { stop, logError } = start();
-    expect(() => vi.advanceTimersByTime(90_000)).not.toThrow();
-    await vi.advanceTimersByTimeAsync(0); // let the rejections settle
-    // The class is logged; the message, which can name a stored file, is not.
+    await vi.advanceTimersByTimeAsync(90_000);
+    // The class is logged; the message is not.
     expect(logError).toHaveBeenCalledWith("media sweep failed: Error");
     expect(logError.mock.calls.flat().join(" ")).not.toContain("boom");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(cleanOldMedia).toHaveBeenCalledTimes(3); // a failed sweep does not stop the next
+    stop();
+  });
+
+  it("an fs error is logged by its code, never by its message", async () => {
+    cleanOldMedia.mockImplementation(async () => {
+      throw Object.assign(new Error("EACCES: permission denied, mkdir '/private/place'"), {
+        code: "EACCES",
+      });
+    });
+    const { stop, logError } = start();
+    vi.advanceTimersByTime(30_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(logError).toHaveBeenCalledWith("media sweep failed: EACCES");
+    expect(logError.mock.calls.flat().join(" ")).not.toContain("/private/place");
+    stop();
+  });
+
+  it("a tick is skipped while the previous sweep is still running", async () => {
+    let finish: () => void = () => {};
+    cleanOldMedia.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const { stop } = start();
+    vi.advanceTimersByTime(30_000);
+    expect(cleanOldMedia).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(180_000); // three ticks while the first sweep has not finished
+    expect(cleanOldMedia).toHaveBeenCalledTimes(1);
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
     vi.advanceTimersByTime(60_000);
-    expect(cleanOldMedia.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(cleanOldMedia).toHaveBeenCalledTimes(2); // control: sweeping resumes
     stop();
   });
 });

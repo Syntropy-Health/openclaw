@@ -89,14 +89,24 @@ export function startGatewayMaintenanceTimers(params: {
 
   // Stored media is swept by age on this timer, whether or not anything else arrives: a
   // saved file is gone within MEDIA_TIMED_SWEEP_TTL_MS plus one tick of gateway uptime.
-  // The first pass covers files a previous process left on disk.
+  // The first pass covers files a previous process left on disk. One sweep at a time: a
+  // tick that finds the previous sweep still running is skipped.
+  let mediaSweepRunning = false;
   const runMediaSweep = () => {
-    void cleanOldMedia(MEDIA_TIMED_SWEEP_TTL_MS).catch((err: unknown) => {
-      // Class or code only: an fs error's message can carry a stored file's name.
-      const code = (err as { code?: unknown } | null)?.code;
-      const label = typeof code === "string" ? code : err instanceof Error ? err.name : "error";
-      params.logHealth.error(`media sweep failed: ${label}`);
-    });
+    if (mediaSweepRunning) {
+      return;
+    }
+    mediaSweepRunning = true;
+    void cleanOldMedia(MEDIA_TIMED_SWEEP_TTL_MS)
+      .catch((err: unknown) => {
+        // Class or code only: an fs error's message carries a path.
+        const code = (err as { code?: unknown } | null)?.code;
+        const label = typeof code === "string" ? code : err instanceof Error ? err.name : "error";
+        params.logHealth.error(`media sweep failed: ${label}`);
+      })
+      .finally(() => {
+        mediaSweepRunning = false;
+      });
   };
   setTimeout(runMediaSweep, 30_000).unref?.();
 

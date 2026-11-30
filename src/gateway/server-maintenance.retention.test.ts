@@ -6,7 +6,7 @@ vi.mock("../config/sessions/transcript-retention.js", () => ({
   createTranscriptRetentionRunner: () => ({ maybeRun }),
 }));
 vi.mock("./server/health-state.js", () => ({ setBroadcastHealthUpdate: vi.fn() }));
-// The same timers sweep the media store; keep this test off the real state directory.
+// The same timers sweep the media store; that sweep has its own tests.
 vi.mock("../media/store.js", () => ({
   cleanOldMedia: vi.fn(async () => {}),
   MEDIA_TIMED_SWEEP_TTL_MS: 30 * 60_000,

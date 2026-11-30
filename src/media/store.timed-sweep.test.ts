@@ -1,11 +1,14 @@
 /**
- * The timed sweep removes a saved file by its age alone. It needs no later save, and it
- * holds nothing in memory, so a restarted process sweeps what the previous one wrote.
+ * The sweep removes a saved file by its age alone, with no later save. It never follows a
+ * symbolic link and it reaches the remote-attachment cache. That the gateway's timer runs
+ * it against files a previous process left is in
+ * src/gateway/server-maintenance.media-sweep.real.test.ts.
  */
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { captureEnv } from "../test-utils/env.js";
 
@@ -50,22 +53,52 @@ describe("media store timed sweep", () => {
     await fs.rm(fresh, { force: true });
   });
 
-  it("a file written before a restart is swept by its age on disk", async () => {
-    // Stand-in for the previous process: the file is on disk and nothing in memory knows it.
-    const dir = path.join(store.getMediaDir(), "inbound");
-    await fs.mkdir(dir, { recursive: true });
-    const leftover = path.join(dir, "left-by-the-previous-process.jpg");
-    await fs.writeFile(leftover, "x", { mode: 0o600 });
-    const when = new Date(Date.now() - store.MEDIA_TIMED_SWEEP_TTL_MS - 5_000);
-    await fs.utimes(leftover, when, when);
+  it("a file two levels down (the remote-attachment cache) is removed; deeper is not", async () => {
+    const cache = path.join(store.getMediaDir(), "remote-cache", "some-session");
+    const deeper = path.join(cache, "nested");
+    await fs.mkdir(deeper, { recursive: true });
+    const old = new Date(Date.now() - store.MEDIA_TIMED_SWEEP_TTL_MS - 5_000);
+    const cached = path.join(cache, "attachment.jpg");
+    const tooDeep = path.join(deeper, "attachment.jpg");
+    for (const file of [cached, tooDeep]) {
+      await fs.writeFile(file, "x", { mode: 0o600 });
+      await fs.utimes(file, old, old);
+    }
     await store.cleanOldMedia(store.MEDIA_TIMED_SWEEP_TTL_MS);
-    expect(fsSync.existsSync(leftover)).toBe(false);
+    expect(fsSync.existsSync(cached)).toBe(false);
+    // The stated depth: nothing in this repository writes below it.
+    expect(fsSync.existsSync(tooDeep)).toBe(true);
+    expect(fsSync.existsSync(cache)).toBe(true); // a directory is never removed
+    await fs.rm(path.join(store.getMediaDir(), "remote-cache"), { recursive: true, force: true });
   });
+
+  it.skipIf(process.platform === "win32")(
+    "a symbolic link is never followed: its target outside the store is untouched",
+    async () => {
+      const outside = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-media-outside-"));
+      const old = new Date(Date.now() - store.MEDIA_TIMED_SWEEP_TTL_MS - 5_000);
+      const victim = path.join(outside, "not-media.txt");
+      await fs.writeFile(victim, "keep me");
+      await fs.utimes(victim, old, old);
+      const mediaDir = await store.ensureMediaDir();
+      const dirLink = path.join(mediaDir, "linked-dir");
+      const fileLink = path.join(mediaDir, "linked-file");
+      await fs.symlink(outside, dirLink);
+      await fs.symlink(victim, fileLink);
+      await store.cleanOldMedia(store.MEDIA_TIMED_SWEEP_TTL_MS);
+      expect(fsSync.existsSync(victim)).toBe(true);
+      expect(fsSync.lstatSync(dirLink).isSymbolicLink()).toBe(true);
+      expect(fsSync.lstatSync(fileLink).isSymbolicLink()).toBe(true);
+      await fs.rm(dirLink, { force: true });
+      await fs.rm(fileLink, { force: true });
+      await fs.rm(outside, { recursive: true, force: true });
+    },
+  );
 
   it("the HTTP responses route does not use the media store (source check)", async () => {
     // SHAPE PIN: reads source text. It catches an import of the store into the route or into
     // its input-file helper; it cannot catch a call that reaches the store some other way.
-    const here = path.dirname(new URL(import.meta.url).pathname);
+    const here = path.dirname(fileURLToPath(import.meta.url));
     for (const file of ["../gateway/openresponses-http.ts", "./input-files.ts"]) {
       const source = await fs.readFile(path.join(here, file), "utf8");
       expect(source.includes("saveMediaBuffer"), file).toBe(false);
