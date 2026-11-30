@@ -1,5 +1,6 @@
 import type { HealthSummary } from "../commands/health.js";
 import { createTranscriptRetentionRunner } from "../config/sessions/transcript-retention.js";
+import { cleanOldMedia, MEDIA_TIMED_SWEEP_TTL_MS } from "../media/store.js";
 import { abortChatRunById, type ChatAbortControllerEntry } from "./chat-abort.js";
 import type { ChatRunEntry } from "./server-chat.js";
 import {
@@ -86,9 +87,23 @@ export function startGatewayMaintenanceTimers(params: {
   // First pass shortly after start, off the startup path (the sweep is sync I/O).
   setTimeout(runTranscriptRetention, 30_000).unref?.();
 
+  // Stored media is swept by age on this timer, whether or not anything else arrives: a
+  // saved file is gone within MEDIA_TIMED_SWEEP_TTL_MS plus one tick of gateway uptime.
+  // The first pass covers files a previous process left on disk.
+  const runMediaSweep = () => {
+    void cleanOldMedia(MEDIA_TIMED_SWEEP_TTL_MS).catch((err: unknown) => {
+      // Class or code only: an fs error's message can carry a stored file's name.
+      const code = (err as { code?: unknown } | null)?.code;
+      const label = typeof code === "string" ? code : err instanceof Error ? err.name : "error";
+      params.logHealth.error(`media sweep failed: ${label}`);
+    });
+  };
+  setTimeout(runMediaSweep, 30_000).unref?.();
+
   // dedupe cache cleanup
   const dedupeCleanup = setInterval(() => {
     runTranscriptRetention();
+    runMediaSweep();
     const AGENT_RUN_SEQ_MAX = 10_000;
     const now = Date.now();
     for (const [k, v] of params.dedupe) {

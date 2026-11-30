@@ -13,6 +13,13 @@ const resolveMediaDir = () => path.join(resolveConfigDir(), "media");
 export const MEDIA_MAX_BYTES = 5 * 1024 * 1024; // 5MB default
 const MAX_BYTES = MEDIA_MAX_BYTES;
 const DEFAULT_TTL_MS = 2 * 60 * 1000; // 2 minutes
+/**
+ * Age at which the gateway's maintenance timer removes a stored file. Saving a file does not
+ * sweep, so without the timer a file stays until some later save happens to run a sweep.
+ * The age is longer than the default above on purpose: a file must outlive the turn that
+ * reads it, and a turn can wait in a queue behind another one.
+ */
+export const MEDIA_TIMED_SWEEP_TTL_MS = 30 * 60 * 1000; // 30 minutes
 type RequestImpl = typeof httpRequest;
 type ResolvePinnedHostnameImpl = typeof resolvePinnedHostname;
 
