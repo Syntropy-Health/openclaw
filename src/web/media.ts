@@ -33,6 +33,19 @@ type WebMediaOptions = {
   readFile?: (filePath: string) => Promise<Buffer>;
 };
 
+/**
+ * A local media file that is not on disk. Stored media is removed by age, so a file a
+ * conversation refers to can be gone. The message is meant to be shown: it names no path.
+ */
+export class MediaFileUnavailableError extends Error {
+  constructor() {
+    super(
+      "This file is no longer available: stored attachments are removed after a retention period. Ask for it to be sent again.",
+    );
+    this.name = "MediaFileUnavailableError";
+  }
+}
+
 export function getDefaultLocalRoots(): readonly string[] {
   return getDefaultMediaLocalRoots();
 }
@@ -50,7 +63,15 @@ async function assertLocalMediaAllowed(
   try {
     resolved = await fs.realpath(mediaPath);
   } catch {
-    resolved = path.resolve(mediaPath);
+    // The file may be gone while its directory is still there (stored media is removed by
+    // age). Resolve the directory's links so such a path is still judged against the roots
+    // by where it really is, and the read below can report the file as unavailable.
+    const absolute = path.resolve(mediaPath);
+    try {
+      resolved = path.join(await fs.realpath(path.dirname(absolute)), path.basename(absolute));
+    } catch {
+      resolved = absolute;
+    }
   }
 
   // Hardening: the default allowlist includes `os.tmpdir()`, and tests/CI may
@@ -306,7 +327,14 @@ async function loadWebMediaInternal(
   }
 
   // Local path
-  const data = readFileOverride ? await readFileOverride(mediaUrl) : await fs.readFile(mediaUrl);
+  const data = readFileOverride
+    ? await readFileOverride(mediaUrl)
+    : await fs.readFile(mediaUrl).catch((err: unknown) => {
+        if ((err as { code?: unknown } | null)?.code === "ENOENT") {
+          throw new MediaFileUnavailableError();
+        }
+        throw err;
+      });
   const mime = await detectMime({ buffer: data, filePath: mediaUrl });
   const kind = mediaKindFromMime(mime);
   let fileName = path.basename(mediaUrl) || undefined;

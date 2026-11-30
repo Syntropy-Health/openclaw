@@ -105,6 +105,49 @@ import { detectAndLoadPromptImages } from "./images.js";
 import { resolveHookChannel } from "./params.js";
 import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./types.js";
 
+/**
+ * Added to a user message whose attached image is no longer on disk, so the model does not
+ * answer as if the message had carried no image. Server-built; it names no file.
+ */
+export const MISSING_HISTORY_IMAGE_NOTE =
+  "[An image attached to this message is no longer available: stored attachments are removed after a retention period. If the user refers to it, say that it is no longer available and ask them to send it again.]";
+
+/**
+ * Add {@link MISSING_HISTORY_IMAGE_NOTE} to the user messages at `indexes`, once each.
+ * Returns true when a message changed.
+ */
+export function noteMissingHistoryImages(messages: AgentMessage[], indexes: number[]): boolean {
+  let didMutate = false;
+  for (const msgIndex of indexes) {
+    if (msgIndex < 0 || msgIndex >= messages.length) {
+      continue;
+    }
+    const msg = messages[msgIndex];
+    if (!msg || msg.role !== "user") {
+      continue;
+    }
+    if (typeof msg.content === "string") {
+      msg.content = [{ type: "text", text: msg.content }];
+    }
+    if (!Array.isArray(msg.content)) {
+      continue;
+    }
+    const alreadyNoted = msg.content.some(
+      (part) =>
+        part != null &&
+        typeof part === "object" &&
+        part.type === "text" &&
+        part.text === MISSING_HISTORY_IMAGE_NOTE,
+    );
+    if (alreadyNoted) {
+      continue;
+    }
+    msg.content.push({ type: "text", text: MISSING_HISTORY_IMAGE_NOTE });
+    didMutate = true;
+  }
+  return didMutate;
+}
+
 export function injectHistoryImagesIntoMessages(
   messages: AgentMessage[],
   historyImagesByIndex: Map<number, ImageContent[]>,
@@ -980,7 +1023,18 @@ export async function runEmbeddedAttempt(
             activeSession.messages,
             imageResult.historyImagesByIndex,
           );
-          if (didMutate) {
+          // An earlier image that is gone from disk: tell the model, never proceed as if the
+          // message had carried no image.
+          const didNote = noteMissingHistoryImages(
+            activeSession.messages,
+            imageResult.missingHistoryImageIndexes,
+          );
+          if (didNote) {
+            log.warn(
+              `history images no longer on disk: ${imageResult.missingHistoryImageIndexes.length} message(s) noted`,
+            );
+          }
+          if (didMutate || didNote) {
             // Persist message mutations (e.g., injected history images) so we don't re-scan/reload.
             activeSession.agent.replaceMessages(activeSession.messages);
           }

@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ImageContent } from "@mariozechner/pi-ai";
@@ -366,6 +367,13 @@ export async function detectAndLoadPromptImages(params: {
   detectedRefs: DetectedImageRef[];
   loadedCount: number;
   skippedCount: number;
+  /**
+   * Indexes of history messages that refer to an image file that is no longer on disk
+   * (stored media is removed by age). The caller must not let the turn proceed as if those
+   * messages had carried no image. Not reported under a sandbox, where the host path is
+   * not resolved here.
+   */
+  missingHistoryImageIndexes: number[];
 }> {
   // If model doesn't support images, return empty results. Caller-supplied images are
   // never dropped silently: the turn fails with a typed error instead.
@@ -380,6 +388,7 @@ export async function detectAndLoadPromptImages(params: {
       detectedRefs: [],
       loadedCount: 0,
       skippedCount: 0,
+      missingHistoryImageIndexes: [],
     };
   }
 
@@ -405,6 +414,7 @@ export async function detectAndLoadPromptImages(params: {
       detectedRefs: [],
       loadedCount: 0,
       skippedCount: 0,
+      missingHistoryImageIndexes: [],
     };
   }
 
@@ -419,6 +429,7 @@ export async function detectAndLoadPromptImages(params: {
 
   let loadedCount = 0;
   let skippedCount = 0;
+  const missingHistoryImageIndexes = new Set<number>();
 
   for (const ref of allRefs) {
     const image = await loadImageFromRef(ref, params.workspaceDir, {
@@ -442,6 +453,14 @@ export async function detectAndLoadPromptImages(params: {
       log.debug(`Native image: loaded ${ref.type} ${ref.resolved}`);
     } else {
       skippedCount++;
+      if (
+        ref.messageIndex !== undefined &&
+        ref.type === "path" &&
+        !params.sandbox &&
+        (await isMissingFile(ref.resolved, params.workspaceDir))
+      ) {
+        missingHistoryImageIndexes.add(ref.messageIndex);
+      }
     }
   }
 
@@ -460,5 +479,17 @@ export async function detectAndLoadPromptImages(params: {
     detectedRefs: allRefs,
     loadedCount,
     skippedCount,
+    missingHistoryImageIndexes: [...missingHistoryImageIndexes].toSorted((a, b) => a - b),
   };
+}
+
+/** True only when the path does not exist; any other failure to read it is not "missing". */
+async function isMissingFile(resolved: string, workspaceDir: string): Promise<boolean> {
+  const target = path.isAbsolute(resolved) ? resolved : path.resolve(workspaceDir, resolved);
+  try {
+    await fs.access(target);
+    return false;
+  } catch (err) {
+    return (err as { code?: unknown } | null)?.code === "ENOENT";
+  }
 }
