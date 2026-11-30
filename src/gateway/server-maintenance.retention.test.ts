@@ -6,6 +6,11 @@ vi.mock("../config/sessions/transcript-retention.js", () => ({
   createTranscriptRetentionRunner: () => ({ maybeRun }),
 }));
 vi.mock("./server/health-state.js", () => ({ setBroadcastHealthUpdate: vi.fn() }));
+// The same timers sweep the media store; that sweep has its own tests.
+vi.mock("../media/store.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../media/store.js")>()),
+  cleanOldMedia: vi.fn(async () => {}),
+}));
 
 const { startGatewayMaintenanceTimers } = await import("./server-maintenance.js");
 

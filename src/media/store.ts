@@ -13,6 +13,13 @@ const resolveMediaDir = () => path.join(resolveConfigDir(), "media");
 export const MEDIA_MAX_BYTES = 5 * 1024 * 1024; // 5MB default
 const MAX_BYTES = MEDIA_MAX_BYTES;
 const DEFAULT_TTL_MS = 2 * 60 * 1000; // 2 minutes
+/**
+ * Age at which the gateway's maintenance timer removes a stored file. That timer is the
+ * sweep a running gateway relies on: `saveMediaBuffer`, which every channel uses, does not
+ * sweep. A removed file cannot be read again, so this is also how long a stored file stays
+ * readable by a later turn.
+ */
+export const MEDIA_TIMED_SWEEP_TTL_MS = 30 * 60 * 1000; // 30 minutes
 type RequestImpl = typeof httpRequest;
 type ResolvePinnedHostnameImpl = typeof resolvePinnedHostname;
 
@@ -84,42 +91,47 @@ export async function ensureMediaDir() {
   return mediaDir;
 }
 
-export async function cleanOldMedia(ttlMs = DEFAULT_TTL_MS) {
+/**
+ * How far below the media directory a sweep looks for files. 1 is the directory and its
+ * subdirectories (`inbound`, `browser`, `outbound`); it is what a sweep on save has always
+ * covered. 2 also reaches one level below those (`remote-cache/<session>`); only the
+ * gateway's timed sweep uses it.
+ */
+export const MEDIA_SWEEP_DEPTH_SUBDIRS = 1;
+export const MEDIA_TIMED_SWEEP_DEPTH = 2;
+
+/**
+ * Remove regular files older than `ttlMs` from the media directory, down to `maxDepth`
+ * levels below it.
+ *
+ * It never follows a symbolic link, to a file or to a directory: an entry is judged by
+ * `lstat`, and a link is left alone. It never removes a directory.
+ */
+export async function cleanOldMedia(ttlMs = DEFAULT_TTL_MS, maxDepth = MEDIA_SWEEP_DEPTH_SUBDIRS) {
   const mediaDir = await ensureMediaDir();
-  const entries = await fs.readdir(mediaDir).catch(() => []);
   const now = Date.now();
-  const removeExpiredFilesInDir = async (dir: string) => {
-    const dirEntries = await fs.readdir(dir).catch(() => []);
+  const sweepDir = async (dir: string, depth: number): Promise<void> => {
+    const entries = await fs.readdir(dir).catch(() => []);
     await Promise.all(
-      dirEntries.map(async (entry) => {
+      entries.map(async (entry) => {
         const full = path.join(dir, entry);
-        const stat = await fs.stat(full).catch(() => null);
-        if (!stat || !stat.isFile()) {
+        const stat = await fs.lstat(full).catch(() => null);
+        if (!stat || stat.isSymbolicLink()) {
           return;
         }
-        if (now - stat.mtimeMs > ttlMs) {
+        if (stat.isDirectory()) {
+          if (depth < maxDepth) {
+            await sweepDir(full, depth + 1);
+          }
+          return;
+        }
+        if (stat.isFile() && now - stat.mtimeMs > ttlMs) {
           await fs.rm(full).catch(() => {});
         }
       }),
     );
   };
-
-  await Promise.all(
-    entries.map(async (file) => {
-      const full = path.join(mediaDir, file);
-      const stat = await fs.stat(full).catch(() => null);
-      if (!stat) {
-        return;
-      }
-      if (stat.isDirectory()) {
-        await removeExpiredFilesInDir(full);
-        return;
-      }
-      if (stat.isFile() && now - stat.mtimeMs > ttlMs) {
-        await fs.rm(full).catch(() => {});
-      }
-    }),
-  );
+  await sweepDir(mediaDir, 0);
 }
 
 function looksLikeUrl(src: string) {
@@ -215,7 +227,7 @@ export async function saveMediaSource(
   const baseDir = resolveMediaDir();
   const dir = subdir ? path.join(baseDir, subdir) : baseDir;
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-  await cleanOldMedia();
+  await cleanOldMedia(DEFAULT_TTL_MS, MEDIA_SWEEP_DEPTH_SUBDIRS);
   const baseId = crypto.randomUUID();
   if (looksLikeUrl(source)) {
     const tempDest = path.join(dir, `${baseId}.tmp`);

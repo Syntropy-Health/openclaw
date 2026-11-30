@@ -1,5 +1,10 @@
 import type { HealthSummary } from "../commands/health.js";
 import { createTranscriptRetentionRunner } from "../config/sessions/transcript-retention.js";
+import {
+  cleanOldMedia,
+  MEDIA_TIMED_SWEEP_DEPTH,
+  MEDIA_TIMED_SWEEP_TTL_MS,
+} from "../media/store.js";
 import { abortChatRunById, type ChatAbortControllerEntry } from "./chat-abort.js";
 import type { ChatRunEntry } from "./server-chat.js";
 import {
@@ -11,6 +16,9 @@ import {
 import type { DedupeEntry } from "./server-shared.js";
 import { formatError } from "./server-utils.js";
 import { setBroadcastHealthUpdate } from "./server/health-state.js";
+
+/** A media sweep still running after this long is treated as stalled (see runMediaSweep). */
+export const MEDIA_SWEEP_STALL_MS = 10 * 60_000;
 
 export function startGatewayMaintenanceTimers(params: {
   broadcast: (
@@ -86,9 +94,44 @@ export function startGatewayMaintenanceTimers(params: {
   // First pass shortly after start, off the startup path (the sweep is sync I/O).
   setTimeout(runTranscriptRetention, 30_000).unref?.();
 
+  // Stored media is swept by age on this timer, whether or not anything else arrives: a
+  // saved file is gone within MEDIA_TIMED_SWEEP_TTL_MS plus one tick of gateway uptime.
+  // The first pass covers files a previous process left on disk. One sweep at a time: a
+  // tick that finds the previous sweep still running is skipped. A sweep that has not
+  // finished after MEDIA_SWEEP_STALL_MS is logged once and no longer blocks the next one.
+  let mediaSweepStartedAt: number | null = null;
+  let mediaSweepRun = 0;
+  const runMediaSweep = () => {
+    const now = Date.now();
+    if (mediaSweepStartedAt !== null) {
+      if (now - mediaSweepStartedAt < MEDIA_SWEEP_STALL_MS) {
+        return;
+      }
+      params.logHealth.error("media sweep failed: stalled");
+    }
+    mediaSweepStartedAt = now;
+    mediaSweepRun += 1;
+    const run = mediaSweepRun;
+    void cleanOldMedia(MEDIA_TIMED_SWEEP_TTL_MS, MEDIA_TIMED_SWEEP_DEPTH)
+      .catch((err: unknown) => {
+        // Class or code only: an fs error's message carries a path.
+        const code = (err as { code?: unknown } | null)?.code;
+        const label = typeof code === "string" ? code : err instanceof Error ? err.name : "error";
+        params.logHealth.error(`media sweep failed: ${label}`);
+      })
+      .finally(() => {
+        // A stalled sweep that settles late must not clear a newer sweep's mark.
+        if (run === mediaSweepRun) {
+          mediaSweepStartedAt = null;
+        }
+      });
+  };
+  setTimeout(runMediaSweep, 30_000).unref?.();
+
   // dedupe cache cleanup
   const dedupeCleanup = setInterval(() => {
     runTranscriptRetention();
+    runMediaSweep();
     const AGENT_RUN_SEQ_MAX = 10_000;
     const now = Date.now();
     for (const [k, v] of params.dedupe) {
