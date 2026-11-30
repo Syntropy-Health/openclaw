@@ -1,6 +1,6 @@
 // AUTO-GENERATED from apps/Syntropy-Journals/schemas/manifest/*.manifest.yaml — DO NOT EDIT.
-// Provenance: SJ manifest-tree sha256 3c15fc1e1487fdee69ae9c464c4aad43ab8ca58d1980c48e842c3f193c9599f7 (15 manifest-tree files hashed; 13 live tools emitted)
-// Integrity: self sha256 ed2465d74ae201c724ce81a71ab62e008f7b2f74401595d007f66662ef921fd8
+// Provenance: SJ manifest-tree sha256 bdea02a2dd72c93701fdce5270cf81ac08a4ae161463ef9162b0eda4a481c0c5 (15 manifest-tree files hashed; 13 live tools emitted)
+// Integrity: self sha256 b638f930d48e04a294ca1447b5fcd607b07b38ebe1cf4683157c4725d90afe9f
 // Regenerate in the SyntropyHealth-Applications monorepo (the parent repo that
 // pins this one as apps/openclaw): `npm run codegen:openclaw-tool-roster` in its
 // shared/schemas/ directory. The generator does not exist in this repository.
@@ -188,7 +188,7 @@ export const TOOL_ROSTER = [
     mcpToolName: "peptide_intake_set_fields",
     description:
       "Save fields of the user's clinician-gated PEPTIDE / GLP-1 Rx intake incrementally as they come up — partial-MERGE into the ``peptide`` JSONB blob (draft-only; never submits, checks out, or touches the lockout). Only known peptide-intake fields are accepted; unknown keys are reported back in ``rejected`` (never written). Structure/function-safe — collects intake facts + eligibility/consent acknowledgements only.",
-    scope: "both",
+    scope: "consumer",
     whenToCall:
       "User volunteers a goal, condition, medication, allergy, or eligibility acknowledgement relevant to their clinician-reviewed peptide / GLP-1 Rx intake. Incremental + resumable — call whenever new peptide-intake facts surface in the conversation.",
     doNotCall:
