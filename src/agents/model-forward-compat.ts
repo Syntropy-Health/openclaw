@@ -14,10 +14,12 @@ const ANTHROPIC_OPUS_TEMPLATE_MODEL_IDS = ["claude-opus-4-5", "claude-opus-4.5"]
 const ZAI_GLM5_MODEL_ID = "glm-5";
 const ZAI_GLM5_TEMPLATE_MODEL_IDS = ["glm-4.7"] as const;
 
-// Vertex Gemini models newer than pi-ai's built-in catalog. Each id here answered a
-// tool-call request on Vertex before it was added. An id not on this list stays an
-// unknown model: a typo must fail at configuration, not at the first request.
-const GOOGLE_VERTEX_FORWARD_COMPAT_MODELS: Record<string, readonly string[]> = {
+// Vertex Gemini models newer than pi-ai's built-in catalog, each with the catalog models
+// its settings are copied from. Each id here answered a tool-call request and an image
+// request on Vertex before it was added. An id not on this list stays an unknown model: a
+// typo must fail at configuration, not at the first request.
+export const GOOGLE_VERTEX_FORWARD_COMPAT_PROVIDER = "google-vertex";
+export const GOOGLE_VERTEX_FORWARD_COMPAT_MODELS: Record<string, readonly string[]> = {
   "gemini-3.1-flash-lite": ["gemini-2.5-flash-lite", "gemini-2.5-flash"],
   "gemini-3.5-flash-lite": ["gemini-2.5-flash-lite", "gemini-2.5-flash"],
 };
@@ -249,20 +251,22 @@ function resolveGoogleVertexGeminiForwardCompatModel(
   modelRegistry: ModelRegistry,
 ): Model<Api> | undefined {
   const normalizedProvider = normalizeProviderId(provider);
-  if (normalizedProvider !== "google-vertex") {
+  if (normalizedProvider !== GOOGLE_VERTEX_FORWARD_COMPAT_PROVIDER) {
     return undefined;
   }
-  const trimmedModelId = modelId.trim();
-  const lower = trimmedModelId.toLowerCase();
-  if (!Object.hasOwn(GOOGLE_VERTEX_FORWARD_COMPAT_MODELS, lower)) {
+  // Vertex model ids are lower case. The id sent is the listed one, not the configured
+  // spelling: "Gemini-3.1-Flash-Lite" must not resolve here and then fail at the request.
+  const listedId = modelId.trim().toLowerCase();
+  if (!Object.hasOwn(GOOGLE_VERTEX_FORWARD_COMPAT_MODELS, listedId)) {
     return undefined;
   }
   return cloneFirstTemplateModel({
     normalizedProvider,
-    trimmedModelId,
-    templateIds: [...GOOGLE_VERTEX_FORWARD_COMPAT_MODELS[lower]],
+    trimmedModelId: listedId,
+    templateIds: [...GOOGLE_VERTEX_FORWARD_COMPAT_MODELS[listedId]],
     modelRegistry,
-    // The template's price belongs to another model. Zero states "not known" here.
+    // The template's price belongs to another model, and this model's price is not known
+    // here. Zero is what is recorded, so usage reports show these turns as costing nothing.
     patch: { cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
   });
 }

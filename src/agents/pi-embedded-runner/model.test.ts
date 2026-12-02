@@ -22,7 +22,12 @@ function buildForwardCompatTemplate(params: {
   id: string;
   name: string;
   provider: string;
-  api: "anthropic-messages" | "google-gemini-cli" | "google-vertex" | "openai-completions";
+  api:
+    | "anthropic-messages"
+    | "google-gemini-cli"
+    | "google-generative-ai"
+    | "google-vertex"
+    | "openai-completions";
   baseUrl: string;
   input?: readonly ["text"] | readonly ["text", "image"];
   cost?: { input: number; output: number; cacheRead: number; cacheWrite: number };
@@ -355,6 +360,24 @@ describe("resolveModel", () => {
   });
 
   it("does not apply the vertex forward-compat list to another provider", () => {
+    // The other provider holds a template of the same id, as the real catalog does. A rule
+    // that forgot its provider check would clone it; with no template nothing could be
+    // cloned and this would pass for any rule.
+    mockDiscoveredModel({
+      provider: "google",
+      modelId: "gemini-2.5-flash-lite",
+      templateModel: buildForwardCompatTemplate({
+        id: "gemini-2.5-flash-lite",
+        name: "Gemini 2.5 Flash Lite",
+        provider: "google",
+        api: "google-generative-ai",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      }),
+    });
+    expectUnknownModelError("google", "gemini-3.1-flash-lite");
+  });
+
+  it("sends the listed id, in lower case, when the configured id differs in case", () => {
     mockDiscoveredModel({
       provider: "google-vertex",
       modelId: "gemini-2.5-flash-lite",
@@ -366,7 +389,9 @@ describe("resolveModel", () => {
         baseUrl: "https://{location}-aiplatform.googleapis.com",
       }),
     });
-    expectUnknownModelError("google", "gemini-3.1-flash-lite");
+    const result = resolveModel("google-vertex", "Gemini-3.5-Flash-Lite", "/tmp/agent");
+    expect(result.error).toBeUndefined();
+    expect(result.model?.id).toBe("gemini-3.5-flash-lite");
   });
 
   it("keeps unknown-model errors when no antigravity thinking template exists", () => {
