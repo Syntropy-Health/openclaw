@@ -13,11 +13,15 @@ NODE_ENV = "production"
 OPENCLAW_PREFER_PNPM = "1"
 OPENCLAW_STATE_DIR = "/data"
 NODE_OPTIONS = "--max-old-space-size=1536"
-# The default model runs on Google Vertex AI (openclaw.json). The provider reads a
-# credentials file at this path; scripts/fly/write-gcp-credentials.mjs writes it at boot
-# from the OPENCLAW_GCP_CREDENTIALS_B64 secret. The project comes from the
-# GOOGLE_CLOUD_PROJECT secret. See docs/install/fly.md, "Google Vertex AI".
-GOOGLE_APPLICATION_CREDENTIALS = "/tmp/openclaw-gcp/credentials.json"
+# The default model in openclaw.json runs on Google Vertex AI. Its credentials come from
+# the OPENCLAW_GCP_CREDENTIALS_B64 secret: scripts/fly/write-gcp-credentials.mjs writes
+# them to this path at boot, and the app command below points
+# GOOGLE_APPLICATION_CREDENTIALS at the file only when it was written.
+# GOOGLE_APPLICATION_CREDENTIALS is NOT set here: it is the default Google identity of the
+# whole process, and a machine with no Vertex secret must start as it did before.
+# The project comes from the GOOGLE_CLOUD_PROJECT secret. See docs/install/fly.md,
+# "Google Vertex AI".
+OPENCLAW_GCP_CREDENTIALS_FILE = "/tmp/openclaw-gcp/credentials.json"
 GOOGLE_CLOUD_LOCATION = "global"
 
 [processes]
@@ -25,9 +29,10 @@ GOOGLE_CLOUD_LOCATION = "global"
 # so the committed source-of-truth config takes effect on the Fly volume.
 # See scripts/fly/bootstrap-config.mjs + monorepo#74.
 # First the credentials file is written; a failure there does not stop the boot. Then the
-# secret is dropped from the environment, so the gateway and what it starts never hold it.
+# secret is dropped from the environment, so the gateway's environment never holds it.
+# Then, only if the file exists, it becomes the process's default Google identity.
 # docs/install/fly.md repeats this command (the recovery step): keep the two the same.
-app = "sh -c 'node /app/scripts/fly/write-gcp-credentials.mjs; unset OPENCLAW_GCP_CREDENTIALS_B64; node /app/scripts/fly/bootstrap-config.mjs && exec node dist/index.js gateway --allow-unconfigured --port 3000 --bind lan'"
+app = "sh -c 'node /app/scripts/fly/write-gcp-credentials.mjs; unset OPENCLAW_GCP_CREDENTIALS_B64; [ -f /tmp/openclaw-gcp/credentials.json ] && export GOOGLE_APPLICATION_CREDENTIALS=/tmp/openclaw-gcp/credentials.json; node /app/scripts/fly/bootstrap-config.mjs && exec node dist/index.js gateway --allow-unconfigured --port 3000 --bind lan'"
 
 [http_service]
 internal_port = 3000

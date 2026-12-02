@@ -6,11 +6,19 @@
  * The `google-vertex` provider signs in with Application Default Credentials: a file whose
  * path is in GOOGLE_APPLICATION_CREDENTIALS. A Fly secret is an environment variable, not a
  * file, so this script decodes OPENCLAW_GCP_CREDENTIALS_B64 (the service-account JSON,
- * base64) into that path at boot, before the gateway starts.
+ * base64) into the path in OPENCLAW_GCP_CREDENTIALS_FILE at boot. The Fly command then
+ * points GOOGLE_APPLICATION_CREDENTIALS at that file, only if the file exists.
  *
- * It always exits 0. A missing or unusable secret leaves no file, the gateway still boots,
- * and a turn on a Vertex model then fails with "no credentials" where an operator can read
- * it. Nothing from the secret is logged: not the key, not the project, not the account.
+ * That variable is the default Google identity of the whole process, not of Vertex alone.
+ * So nothing is written where one is already chosen (GOOGLE_APPLICATION_CREDENTIALS is
+ * set), or where the token key is configured (OPENCLAW_TOKEN_KEK_NAME: its unwrap signs in
+ * with the default identity, and a Vertex-only account would be refused). With no secret,
+ * a machine starts exactly as it did before this script existed.
+ *
+ * It always exits 0. Whenever it does not write, it leaves no file (an older one is
+ * removed), the gateway still boots, and a turn on a Vertex model then fails with "no
+ * credentials" where an operator can read it. Nothing from the secret is logged: not the
+ * key, not the project, not the account.
  */
 
 import crypto from "node:crypto";
@@ -18,7 +26,9 @@ import fs from "node:fs";
 import path from "node:path";
 
 const SECRET_KEY = "OPENCLAW_GCP_CREDENTIALS_B64";
-const TARGET_KEY = "GOOGLE_APPLICATION_CREDENTIALS";
+const TARGET_KEY = "OPENCLAW_GCP_CREDENTIALS_FILE";
+const DEFAULT_IDENTITY_KEY = "GOOGLE_APPLICATION_CREDENTIALS";
+const TOKEN_KEY_NAME_KEY = "OPENCLAW_TOKEN_KEK_NAME";
 
 function log(msg) {
   process.stdout.write(`[write-gcp-credentials] ${msg}\n`);
@@ -46,23 +56,49 @@ function decodeCredentials(secret) {
   return text;
 }
 
-function main() {
-  const secret = (process.env[SECRET_KEY] ?? "").trim();
+/** Why no file may be written, or null when one may. */
+function refusal(secret, target) {
   if (!secret) {
-    log(`${SECRET_KEY} is not set; no credentials file is written`);
-    return;
+    return `${SECRET_KEY} is not set; no credentials file is written`;
   }
-  const target = (process.env[TARGET_KEY] ?? "").trim();
   if (!target) {
-    log(`${TARGET_KEY} is not set; the credentials file is not written`);
-    return;
+    return `${TARGET_KEY} is not set; the credentials file is not written`;
   }
   if (!path.isAbsolute(target)) {
-    log(`${TARGET_KEY} must be an absolute path; the credentials file is not written`);
+    return `${TARGET_KEY} must be an absolute path; the credentials file is not written`;
+  }
+  if ((process.env[DEFAULT_IDENTITY_KEY] ?? "").trim()) {
+    return `${DEFAULT_IDENTITY_KEY} is already set, so that identity is kept; the credentials file is not written`;
+  }
+  if ((process.env[TOKEN_KEY_NAME_KEY] ?? "").trim()) {
+    return `${TOKEN_KEY_NAME_KEY} is set, so the default Google identity is left as it is; the credentials file is not written`;
+  }
+  return null;
+}
+
+/** An older file must not stay behind as the identity when this boot writes none. */
+function removeOlderFile(target) {
+  if (target && path.isAbsolute(target)) {
+    try {
+      fs.rmSync(target, { force: true });
+    } catch {
+      // A target that cannot be removed (a directory, no permission) is not a file we wrote.
+    }
+  }
+}
+
+function main() {
+  const secret = (process.env[SECRET_KEY] ?? "").trim();
+  const target = (process.env[TARGET_KEY] ?? "").trim();
+  const why = refusal(secret, target);
+  if (why !== null) {
+    removeOlderFile(target);
+    log(why);
     return;
   }
   const text = decodeCredentials(secret);
   if (text === null) {
+    removeOlderFile(target);
     log(
       `${SECRET_KEY} is not base64 of a credentials JSON object; the credentials file is not written`,
     );

@@ -1,4 +1,4 @@
 {
-  "note": "The model providers that the committed deploy config (openclaw.json) may name. Adding a provider here is a declaration change: any published text that names our model providers changes with it. src/config/deployed-config.model.test.ts fails when openclaw.json names a provider that is not listed. It reads the model references written in openclaw.json only: a plugin's built-in default model is not covered.",
+  "note": "The model providers that the committed deploy config (openclaw.json) may name. Adding a provider here is a declaration change: any published text that names our model providers changes with it. src/config/deployed-config.model.test.ts fails when openclaw.json names a provider that is not listed. It reads the model references written in openclaw.json only: it does not cover a plugin's built-in default model, a plugin setting that names a provider without a model (such as a separate provider field), or a plugin's base URL.",
   "providers": ["anthropic", "google-vertex"]
 }

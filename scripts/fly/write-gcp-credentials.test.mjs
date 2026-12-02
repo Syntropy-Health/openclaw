@@ -81,7 +81,7 @@ function test_writesTheFilePrivately() {
   const target = path.join(dir, "nested", "credentials.json");
   const { status, out } = run({
     OPENCLAW_GCP_CREDENTIALS_B64: b64(ACCOUNT),
-    GOOGLE_APPLICATION_CREDENTIALS: target,
+    OPENCLAW_GCP_CREDENTIALS_FILE: target,
   });
   assert(status === 0, "valid secret: exit 0");
   assert(fs.existsSync(target), "valid secret: the file is written");
@@ -108,11 +108,11 @@ function test_writesTheFilePrivately() {
 function test_noSecretWritesNothing() {
   const dir = tmpDir();
   const target = path.join(dir, "credentials.json");
-  const { status, out } = run({ GOOGLE_APPLICATION_CREDENTIALS: target });
+  const { status, out } = run({ OPENCLAW_GCP_CREDENTIALS_FILE: target });
   assert(status === 0, "no secret: exit 0");
   assert(!fs.existsSync(target), "no secret: nothing is written");
   assert(out.includes("OPENCLAW_GCP_CREDENTIALS_B64 is not set"), "no secret: the log says so");
-  const empty = run({ OPENCLAW_GCP_CREDENTIALS_B64: "  ", GOOGLE_APPLICATION_CREDENTIALS: target });
+  const empty = run({ OPENCLAW_GCP_CREDENTIALS_B64: "  ", OPENCLAW_GCP_CREDENTIALS_FILE: target });
   assert(empty.status === 0 && !fs.existsSync(target), "blank secret: treated as not set");
   fs.rmSync(dir, { recursive: true, force: true });
 }
@@ -121,13 +121,13 @@ function test_noTargetWritesNothing() {
   const { status, out } = run({ OPENCLAW_GCP_CREDENTIALS_B64: b64(ACCOUNT) });
   assert(status === 0, "no target path: exit 0");
   assert(
-    out.includes("GOOGLE_APPLICATION_CREDENTIALS"),
+    out.includes("OPENCLAW_GCP_CREDENTIALS_FILE"),
     "no target path: the log names the missing key",
   );
   assert(!out.includes(MARKER), "no target path: the key is not logged");
   const relative = run({
     OPENCLAW_GCP_CREDENTIALS_B64: b64(ACCOUNT),
-    GOOGLE_APPLICATION_CREDENTIALS: "relative/credentials.json",
+    OPENCLAW_GCP_CREDENTIALS_FILE: "relative/credentials.json",
   });
   assert(relative.status === 0, "relative target path: exit 0");
   assert(!fs.existsSync("relative/credentials.json"), "relative target path: nothing is written");
@@ -146,7 +146,7 @@ function test_invalidSecretWritesNothing() {
   for (const [name, secret] of Object.entries(cases)) {
     const { status, out } = run({
       OPENCLAW_GCP_CREDENTIALS_B64: secret,
-      GOOGLE_APPLICATION_CREDENTIALS: target,
+      OPENCLAW_GCP_CREDENTIALS_FILE: target,
     });
     assert(status === 0, `${name}: exit 0, so the gateway still boots`);
     assert(!fs.existsSync(target), `${name}: nothing is written`);
@@ -167,7 +167,7 @@ function test_replacesAnOlderFileAndNeverWritesThroughALink() {
   fs.symlinkSync(outside, target);
   const { status } = run({
     OPENCLAW_GCP_CREDENTIALS_B64: b64(ACCOUNT),
-    GOOGLE_APPLICATION_CREDENTIALS: target,
+    OPENCLAW_GCP_CREDENTIALS_FILE: target,
   });
   assert(status === 0, "target is a link: exit 0");
   assert(
@@ -195,7 +195,7 @@ function test_acceptsBase64WrappedInLines() {
   assert(wrapped.includes("\n"), "wrapped secret: the input has line breaks");
   const { status } = run({
     OPENCLAW_GCP_CREDENTIALS_B64: wrapped,
-    GOOGLE_APPLICATION_CREDENTIALS: target,
+    OPENCLAW_GCP_CREDENTIALS_FILE: target,
   });
   assert(status === 0, "wrapped secret: exit 0");
   assert(
@@ -218,7 +218,7 @@ function test_refusesCharactersThatAreNotBase64() {
   );
   const { status, out } = run({
     OPENCLAW_GCP_CREDENTIALS_B64: dirty,
-    GOOGLE_APPLICATION_CREDENTIALS: target,
+    OPENCLAW_GCP_CREDENTIALS_FILE: target,
   });
   assert(status === 0, "stray characters: exit 0");
   assert(!fs.existsSync(target), "stray characters: nothing is written");
@@ -238,7 +238,7 @@ function test_aFailedWriteLeavesNothingBehind() {
   fs.writeFileSync(path.join(target, "occupied"), "x");
   const { status, out } = run({
     OPENCLAW_GCP_CREDENTIALS_B64: b64(ACCOUNT),
-    GOOGLE_APPLICATION_CREDENTIALS: target,
+    OPENCLAW_GCP_CREDENTIALS_FILE: target,
   });
   assert(status === 0, "failed write: exit 0, so the gateway still boots");
   assert(fs.statSync(target).isDirectory(), "failed write: the target is untouched");
@@ -253,13 +253,57 @@ function test_aFailedWriteLeavesNothingBehind() {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+function test_leavesAnExistingGoogleIdentityAlone() {
+  // The file becomes the process's default Google identity. Where the operator has already
+  // chosen one, or the token key (which signs in to Google with the default identity) is
+  // configured, nothing is written, so that sign-in is exactly what it was.
+  const cases = {
+    "GOOGLE_APPLICATION_CREDENTIALS already set": {
+      GOOGLE_APPLICATION_CREDENTIALS: "/somewhere/else.json",
+    },
+    "the token key is configured": { OPENCLAW_TOKEN_KEK_NAME: "projects/p/locations/l/key" },
+  };
+  for (const [name, extra] of Object.entries(cases)) {
+    const dir = tmpDir();
+    const target = path.join(dir, "credentials.json");
+    fs.writeFileSync(target, "an older file");
+    const { status, out } = run({
+      OPENCLAW_GCP_CREDENTIALS_B64: b64(ACCOUNT),
+      OPENCLAW_GCP_CREDENTIALS_FILE: target,
+      ...extra,
+    });
+    assert(status === 0, `${name}: exit 0`);
+    assert(!fs.existsSync(target), `${name}: no file is written, and an older one is removed`);
+    assert(out.includes("not written"), `${name}: the log says so`);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  const dir = tmpDir();
+  const target = path.join(dir, "credentials.json");
+  fs.writeFileSync(target, "an older file");
+  run({ OPENCLAW_GCP_CREDENTIALS_FILE: target });
+  assert(!fs.existsSync(target), "no secret: an older file is removed");
+  run({ OPENCLAW_GCP_CREDENTIALS_B64: "!!", OPENCLAW_GCP_CREDENTIALS_FILE: target });
+  fs.writeFileSync(target, "an older file");
+  run({ OPENCLAW_GCP_CREDENTIALS_B64: "!!", OPENCLAW_GCP_CREDENTIALS_FILE: target });
+  assert(!fs.existsSync(target), "invalid secret: an older file is removed");
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+const ROOT = path.join(path.dirname(SCRIPT), "..", "..");
+
+function flyToml() {
+  return fs.readFileSync(path.join(ROOT, "fly.toml"), "utf8");
+}
+
+function flyCommand() {
+  return flyToml().match(/^app = "(sh -c '[^"]+')"$/m)?.[1] ?? "";
+}
+
 function test_theFlyCommandRunsTheScriptBeforeTheGateway() {
   // The provider looks for the credentials file once, when the gateway starts. So the
   // order in the Fly command is part of the contract, and so is the copy in the guide
   // that an operator pastes to put the command back.
-  const root = path.join(path.dirname(SCRIPT), "..", "..");
-  const toml = fs.readFileSync(path.join(root, "fly.toml"), "utf8");
-  const command = toml.match(/^app = "(sh -c '[^"]+')"$/m)?.[1] ?? "";
+  const command = flyCommand();
   assert(command !== "", "fly.toml: the app process is one sh -c command");
   const at = (text) => command.indexOf(text);
   const write = at("node /app/scripts/fly/write-gcp-credentials.mjs;");
@@ -276,11 +320,85 @@ function test_theFlyCommandRunsTheScriptBeforeTheGateway() {
     gateway > boot,
     "fly.toml: the gateway starts last, without the secret in its environment",
   );
-  const guide = fs.readFileSync(path.join(root, "docs", "install", "fly.md"), "utf8");
+  const guide = fs.readFileSync(path.join(ROOT, "docs", "install", "fly.md"), "utf8");
   assert(
     guide.includes(`--command "${command}"`),
     "docs/install/fly.md: the recovery step restores the same command as fly.toml",
   );
+}
+
+/**
+ * Run the part of the Fly command that comes before the config boot script, against this
+ * checkout's script and a temporary credentials path, and return the environment the
+ * gateway would start with.
+ */
+function gatewayEnvironment(env, target) {
+  const file = flyToml().match(/^OPENCLAW_GCP_CREDENTIALS_FILE = "([^"]+)"$/m)?.[1] ?? "";
+  const inner = flyCommand().match(/^sh -c '(.*)'$/)?.[1] ?? "";
+  const cut = inner.indexOf("node /app/scripts/fly/bootstrap-config.mjs");
+  if (!file || cut < 0) {
+    return null;
+  }
+  const prefix = inner
+    .slice(0, cut)
+    .replaceAll("/app/scripts/fly/write-gcp-credentials.mjs", SCRIPT)
+    .replaceAll(file, target);
+  const result = spawnSync("sh", ["-c", `${prefix} env`], {
+    env: { PATH: process.env.PATH ?? "", OPENCLAW_GCP_CREDENTIALS_FILE: target, ...env },
+    encoding: "utf8",
+  });
+  const vars = {};
+  for (const line of result.stdout.split("\n")) {
+    const eq = line.indexOf("=");
+    if (eq > 0) {
+      vars[line.slice(0, eq)] = line.slice(eq + 1);
+    }
+  }
+  return vars;
+}
+
+function test_theFlyCommandSetsTheGoogleIdentityOnlyWhenTheFileWasWritten() {
+  if (process.platform === "win32") {
+    return;
+  }
+  assert(
+    !/^GOOGLE_APPLICATION_CREDENTIALS\s*=/m.test(flyToml()),
+    "fly.toml: [env] does not set GOOGLE_APPLICATION_CREDENTIALS for every machine",
+  );
+  const dir = tmpDir();
+  const target = path.join(dir, "credentials.json");
+  const KEY = "GOOGLE_APPLICATION_CREDENTIALS";
+
+  const absent = gatewayEnvironment({}, target);
+  assert(absent !== null, "fly.toml: the command and the credentials path can be read");
+  assert(
+    absent && !(KEY in absent),
+    "no secret: the gateway starts with no GOOGLE_APPLICATION_CREDENTIALS, as before this change",
+  );
+
+  const present = gatewayEnvironment({ OPENCLAW_GCP_CREDENTIALS_B64: b64(ACCOUNT) }, target);
+  assert(present?.[KEY] === target, "secret set: the gateway is pointed at the written file");
+  assert(
+    present && !("OPENCLAW_GCP_CREDENTIALS_B64" in present),
+    "secret set: the secret is not in the gateway's environment",
+  );
+  fs.rmSync(target, { force: true });
+
+  const kek = gatewayEnvironment(
+    { OPENCLAW_GCP_CREDENTIALS_B64: b64(ACCOUNT), OPENCLAW_TOKEN_KEK_NAME: "projects/p/key" },
+    target,
+  );
+  assert(
+    kek && !(KEY in kek),
+    "token key configured: the default Google identity is left unset, as before this change",
+  );
+
+  const own = gatewayEnvironment(
+    { OPENCLAW_GCP_CREDENTIALS_B64: b64(ACCOUNT), [KEY]: "/somewhere/else.json" },
+    target,
+  );
+  assert(own?.[KEY] === "/somewhere/else.json", "operator's own identity: it is left as set");
+  fs.rmSync(dir, { recursive: true, force: true });
 }
 
 test_writesTheFilePrivately();
@@ -288,6 +406,8 @@ test_acceptsBase64WrappedInLines();
 test_refusesCharactersThatAreNotBase64();
 test_aFailedWriteLeavesNothingBehind();
 test_theFlyCommandRunsTheScriptBeforeTheGateway();
+test_leavesAnExistingGoogleIdentityAlone();
+test_theFlyCommandSetsTheGoogleIdentityOnlyWhenTheFileWasWritten();
 test_noSecretWritesNothing();
 test_noTargetWritesNothing();
 test_invalidSecretWritesNothing();

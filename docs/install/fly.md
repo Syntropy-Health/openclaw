@@ -118,13 +118,16 @@ printf 'OPENCLAW_GCP_CREDENTIALS_B64=%s\n' "$(base64 < service-account.json | tr
 fly secrets set GOOGLE_CLOUD_PROJECT=your-project-id
 ```
 
-The repository's `fly.toml` sets the other two in `[env]`: `GOOGLE_APPLICATION_CREDENTIALS`
-(the path of the credentials file) and `GOOGLE_CLOUD_LOCATION` (`global`). If you wrote
-your own `fly.toml` from the sample above, add both, and use the repository's `app`
-command. That command runs `scripts/fly/write-gcp-credentials.mjs` before the gateway: it
-decodes the secret into the credentials path, mode 0600, and logs one line. It logs nothing
-from the secret. The command then removes the secret from the environment, so the gateway
-process does not hold it.
+The repository's `fly.toml` sets the other two in `[env]`: `OPENCLAW_GCP_CREDENTIALS_FILE`
+(where the credentials file is written) and `GOOGLE_CLOUD_LOCATION` (`global`). If you
+wrote your own `fly.toml` from the sample above, add both, and use the repository's `app`
+command. That command:
+
+1. runs `scripts/fly/write-gcp-credentials.mjs`, which decodes the secret into the
+   credentials path, mode 0600, and logs one line. It logs nothing from the secret.
+2. removes the base64 secret from the environment, so the gateway's environment does not
+   hold it. The credentials file itself stays readable by the gateway's user.
+3. sets `GOOGLE_APPLICATION_CREDENTIALS` to that path, only if the file was written.
 
 Then choose a Vertex model as the default, and restart the gateway so it takes effect:
 
@@ -141,9 +144,16 @@ refuses a newer model that the gateway resolves by a forward-compat rule.
 - If the secret is missing or is not base64 of a credentials JSON, no file is written and
   the gateway still boots. A turn on a Vertex model then fails with a missing-credentials
   error. Look for the `[write-gcp-credentials]` line in `fly logs`.
-- The credentials file is the process's default Google identity. Any other feature in the
-  gateway that signs in to Google without its own credentials uses this service account
-  too. If you use such a feature, give the account the role that feature needs as well.
+- `GOOGLE_APPLICATION_CREDENTIALS` is the default Google identity of the whole gateway, not
+  of Vertex alone: any feature that signs in to Google without its own credentials uses it.
+  So the script writes nothing, and the variable is left alone, in two cases:
+  - you already set `GOOGLE_APPLICATION_CREDENTIALS` yourself. Vertex then uses that
+    identity; give it the "Vertex AI User" role.
+  - `OPENCLAW_TOKEN_KEK_NAME` is set. The token key signs in with the default identity, and
+    a Vertex-only account would be refused. To use both, set
+    `GOOGLE_APPLICATION_CREDENTIALS` yourself to one account that holds both roles.
+- With no `OPENCLAW_GCP_CREDENTIALS_B64` secret, a machine starts with the same Google
+  identity as before: none is set by this setup.
 - The gateway does not yet pass a thinking level to `gemini-3.1-flash-lite` or
   `gemini-3.5-flash-lite`: the model library does not recognise these ids, so the model's
   own default applies whatever level a session asks for.
@@ -392,7 +402,7 @@ If none of them is usable, fix the broken file by hand (the `.replaced-*.bak` co
 Then put the normal command back. `fly deploy` resets it to the one in `fly.toml`; without a deploy:
 
 ```bash
-fly machine update <machine-id> --command "sh -c 'node /app/scripts/fly/write-gcp-credentials.mjs; unset OPENCLAW_GCP_CREDENTIALS_B64; node /app/scripts/fly/bootstrap-config.mjs && exec node dist/index.js gateway --allow-unconfigured --port 3000 --bind lan'" -y
+fly machine update <machine-id> --command "sh -c 'node /app/scripts/fly/write-gcp-credentials.mjs; unset OPENCLAW_GCP_CREDENTIALS_B64; [ -f /tmp/openclaw-gcp/credentials.json ] && export GOOGLE_APPLICATION_CREDENTIALS=/tmp/openclaw-gcp/credentials.json; node /app/scripts/fly/bootstrap-config.mjs && exec node dist/index.js gateway --allow-unconfigured --port 3000 --bind lan'" -y
 ```
 
 A config with comments or trailing commas is valid: the gateway and the boot script both read it as JSON5.
