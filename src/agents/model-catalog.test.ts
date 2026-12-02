@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
-import { __setModelCatalogImportForTest, loadModelCatalog } from "./model-catalog.js";
+import {
+  __setModelCatalogImportForTest,
+  findModelInCatalog,
+  loadModelCatalog,
+  modelSupportsVision,
+} from "./model-catalog.js";
 import {
   installModelCatalogTestHooks,
   mockCatalogImportFailThenRecover,
@@ -51,6 +56,54 @@ describe("loadModelCatalog", () => {
     const result = await loadModelCatalog({ config: {} as OpenClawConfig });
     expect(result).toEqual([{ id: "gpt-4.1", name: "GPT-4.1", provider: "openai" }]);
     expect(warnSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists the vertex forward-compat models with their template's image support", async () => {
+    __setModelCatalogImportForTest(
+      async () =>
+        ({
+          AuthStorage: class {},
+          ModelRegistry: class {
+            getAll() {
+              return [
+                {
+                  id: "gemini-2.5-flash-lite",
+                  name: "Gemini 2.5 Flash Lite (Vertex)",
+                  provider: "google-vertex",
+                  input: ["text", "image"],
+                },
+                // Same id under another provider: it must not be used as the template.
+                { id: "gemini-2.5-flash-lite", name: "other", provider: "google", input: ["text"] },
+              ];
+            }
+          },
+        }) as unknown as PiSdkModule,
+    );
+
+    const result = await loadModelCatalog({ config: {} as OpenClawConfig });
+    for (const id of ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]) {
+      const entry = findModelInCatalog(result, "google-vertex", id);
+      expect(entry).toMatchObject({ id, name: id, provider: "google-vertex" });
+      expect(modelSupportsVision(entry)).toBe(true);
+      expect(findModelInCatalog(result, "google", id)).toBeUndefined();
+    }
+  });
+
+  it("does not list a vertex forward-compat model when no template is in the catalog", async () => {
+    __setModelCatalogImportForTest(
+      async () =>
+        ({
+          AuthStorage: class {},
+          ModelRegistry: class {
+            getAll() {
+              return [{ id: "gpt-4.1", name: "GPT-4.1", provider: "openai" }];
+            }
+          },
+        }) as unknown as PiSdkModule,
+    );
+
+    const result = await loadModelCatalog({ config: {} as OpenClawConfig });
+    expect(findModelInCatalog(result, "google-vertex", "gemini-3.1-flash-lite")).toBeUndefined();
   });
 
   it("adds openai-codex/gpt-5.3-codex-spark when base gpt-5.3-codex exists", async () => {

@@ -103,6 +103,66 @@ fly secrets set GOOGLE_API_KEY=...
 fly secrets set DISCORD_BOT_TOKEN=MTQ...
 ```
 
+### Google Vertex AI
+
+The `google-vertex` provider does not take an API key. It signs in with a Google service
+account and needs four values. Two are secrets that you set:
+
+```bash
+# The service-account JSON, base64 on one line. Give the account the
+# "Vertex AI User" role on the project and nothing else.
+# The value is piped in, so the key is never on a command line.
+printf 'OPENCLAW_GCP_CREDENTIALS_B64=%s\n' "$(base64 < service-account.json | tr -d '\n')" | fly secrets import
+
+# The Google Cloud project that the model calls are billed to
+fly secrets set GOOGLE_CLOUD_PROJECT=your-project-id
+```
+
+The repository's `fly.toml` sets the other two in `[env]`: `OPENCLAW_GCP_CREDENTIALS_FILE`
+(where the credentials file is written) and `GOOGLE_CLOUD_LOCATION` (`global`). If you
+wrote your own `fly.toml` from the sample above, add both, and use the repository's `app`
+command. That command:
+
+1. runs `scripts/fly/write-gcp-credentials.mjs`, which decodes the secret into the
+   credentials path, mode 0600, and logs one line. It logs nothing from the secret.
+2. removes the base64 secret from the environment, so the gateway's environment does not
+   hold it. The credentials file itself stays readable by the gateway's user.
+3. sets `GOOGLE_APPLICATION_CREDENTIALS` to that path, only if the file is there.
+
+The command names the path itself. If you change `OPENCLAW_GCP_CREDENTIALS_FILE`, change
+the path in the command to match, or the file is written and never used.
+
+Then choose a Vertex model as the default, and restart the gateway so it takes effect:
+
+```bash
+fly ssh console -C "node dist/index.js config set agents.defaults.model.primary google-vertex/gemini-3.1-flash-lite"
+fly apps restart
+```
+
+Use `config set` here. `models set` accepts only models in the bundled catalog, and it
+refuses a newer model that the gateway resolves by a forward-compat rule.
+
+- The model setting on the volume is yours: a deploy does not change it. The image's
+  `openclaw.json` sets the model only on a new, empty volume.
+- If the secret is missing or is not base64 of a credentials JSON, no file is written and
+  the gateway still boots. A turn on a Vertex model then fails with a missing-credentials
+  error. Look for the `[write-gcp-credentials]` line in `fly logs`.
+- `GOOGLE_APPLICATION_CREDENTIALS` is the default Google identity of the whole gateway, not
+  of Vertex alone: any feature that signs in to Google without its own credentials uses it.
+  So the script writes nothing, and the variable is left alone, in two cases:
+  - you already set `GOOGLE_APPLICATION_CREDENTIALS` yourself. Vertex then uses that
+    identity; give it the "Vertex AI User" role.
+  - `OPENCLAW_TOKEN_KEK_NAME` is set. The token key signs in with the default identity, and
+    a Vertex-only account would be refused. To use both, set
+    `GOOGLE_APPLICATION_CREDENTIALS` yourself to one account that holds both roles.
+- With no `OPENCLAW_GCP_CREDENTIALS_B64` secret, a machine starts with the same Google
+  identity as before: none is set by this setup.
+- The gateway does not yet pass a thinking level to `gemini-3.1-flash-lite` or
+  `gemini-3.5-flash-lite`: the model library does not recognise these ids, so the model's
+  own default applies whatever level a session asks for.
+- The file is in `/tmp`, not on the volume, so it is written again at each boot and a
+  rotated secret takes effect at the next restart.
+
 **Notes:**
 
 - Non-loopback binds (`--bind lan`) require `OPENCLAW_GATEWAY_TOKEN` for security.
@@ -345,7 +405,7 @@ If none of them is usable, fix the broken file by hand (the `.replaced-*.bak` co
 Then put the normal command back. `fly deploy` resets it to the one in `fly.toml`; without a deploy:
 
 ```bash
-fly machine update <machine-id> --command "sh -c 'node /app/scripts/fly/bootstrap-config.mjs && exec node dist/index.js gateway --allow-unconfigured --port 3000 --bind lan'" -y
+fly machine update <machine-id> --command "sh -c 'node /app/scripts/fly/write-gcp-credentials.mjs; unset OPENCLAW_GCP_CREDENTIALS_B64; [ -f /tmp/openclaw-gcp/credentials.json ] && export GOOGLE_APPLICATION_CREDENTIALS=/tmp/openclaw-gcp/credentials.json; node /app/scripts/fly/bootstrap-config.mjs && exec node dist/index.js gateway --allow-unconfigured --port 3000 --bind lan'" -y
 ```
 
 A config with comments or trailing commas is valid: the gateway and the boot script both read it as JSON5.

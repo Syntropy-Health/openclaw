@@ -22,7 +22,12 @@ function buildForwardCompatTemplate(params: {
   id: string;
   name: string;
   provider: string;
-  api: "anthropic-messages" | "google-gemini-cli" | "openai-completions";
+  api:
+    | "anthropic-messages"
+    | "google-gemini-cli"
+    | "google-generative-ai"
+    | "google-vertex"
+    | "openai-completions";
   baseUrl: string;
   input?: readonly ["text"] | readonly ["text", "image"];
   cost?: { input: number; output: number; cacheRead: number; cacheWrite: number };
@@ -300,6 +305,93 @@ describe("resolveModel", () => {
         reasoning: true,
       },
     });
+  });
+
+  it("builds a google-vertex forward-compat fallback for gemini-3.1-flash-lite", () => {
+    mockDiscoveredModel({
+      provider: "google-vertex",
+      modelId: "gemini-2.5-flash-lite",
+      templateModel: buildForwardCompatTemplate({
+        id: "gemini-2.5-flash-lite",
+        name: "Gemini 2.5 Flash Lite (Vertex)",
+        provider: "google-vertex",
+        api: "google-vertex",
+        baseUrl: "https://{location}-aiplatform.googleapis.com",
+        input: ["text", "image"],
+        cost: { input: 0.1, output: 0.4, cacheRead: 0.01, cacheWrite: 0 },
+        maxTokens: 65536,
+      }),
+    });
+
+    expectResolvedForwardCompatFallback({
+      provider: "google-vertex",
+      id: "gemini-3.1-flash-lite",
+      expectedModel: {
+        provider: "google-vertex",
+        id: "gemini-3.1-flash-lite",
+        name: "gemini-3.1-flash-lite",
+        api: "google-vertex",
+        baseUrl: "https://{location}-aiplatform.googleapis.com",
+        input: ["text", "image"],
+        // The template's price is another model's price: unknown is stated as zero.
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      },
+    });
+  });
+
+  it("keeps unknown-model errors for a google-vertex id that is not on the forward-compat list", () => {
+    mockDiscoveredModel({
+      provider: "google-vertex",
+      modelId: "gemini-2.5-flash-lite",
+      templateModel: buildForwardCompatTemplate({
+        id: "gemini-2.5-flash-lite",
+        name: "Gemini 2.5 Flash Lite (Vertex)",
+        provider: "google-vertex",
+        api: "google-vertex",
+        baseUrl: "https://{location}-aiplatform.googleapis.com",
+      }),
+    });
+    expectUnknownModelError("google-vertex", "gemini-3.1-flash-lite-typo");
+    expectUnknownModelError("google-vertex", "gemini-9-flash-lite");
+  });
+
+  it("keeps unknown-model errors for gemini-3.1-flash-lite when the vertex template is missing", () => {
+    expectUnknownModelError("google-vertex", "gemini-3.1-flash-lite");
+  });
+
+  it("does not apply the vertex forward-compat list to another provider", () => {
+    // The other provider holds a template of the same id, as the real catalog does. A rule
+    // that forgot its provider check would clone it; with no template nothing could be
+    // cloned and this would pass for any rule.
+    mockDiscoveredModel({
+      provider: "google",
+      modelId: "gemini-2.5-flash-lite",
+      templateModel: buildForwardCompatTemplate({
+        id: "gemini-2.5-flash-lite",
+        name: "Gemini 2.5 Flash Lite",
+        provider: "google",
+        api: "google-generative-ai",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      }),
+    });
+    expectUnknownModelError("google", "gemini-3.1-flash-lite");
+  });
+
+  it("sends the listed id, in lower case, when the configured id differs in case", () => {
+    mockDiscoveredModel({
+      provider: "google-vertex",
+      modelId: "gemini-2.5-flash-lite",
+      templateModel: buildForwardCompatTemplate({
+        id: "gemini-2.5-flash-lite",
+        name: "Gemini 2.5 Flash Lite (Vertex)",
+        provider: "google-vertex",
+        api: "google-vertex",
+        baseUrl: "https://{location}-aiplatform.googleapis.com",
+      }),
+    });
+    const result = resolveModel("google-vertex", "Gemini-3.5-Flash-Lite", "/tmp/agent");
+    expect(result.error).toBeUndefined();
+    expect(result.model?.id).toBe("gemini-3.5-flash-lite");
   });
 
   it("keeps unknown-model errors when no antigravity thinking template exists", () => {

@@ -2,7 +2,7 @@
   "agents": {
     "defaults": {
       "model": {
-        "primary": "anthropic/claude-haiku-4-5"
+        "primary": "google-vertex/gemini-3.1-flash-lite"
       },
       "workspace": "/opt/shrine/workspace",
       "compaction": { "memoryFlush": { "enabled": false } },
@@ -92,7 +92,8 @@
           "groupIdStrategy": "identity",
           "autoCapture": true,
           "autoRecall": true,
-          "maxFacts": 10
+          "maxFacts": 10,
+          "highlights": { "model": "anthropic/claude-haiku-4-5" }
         }
       },
       "voice-call": {

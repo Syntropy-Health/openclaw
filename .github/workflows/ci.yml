@@ -252,6 +252,10 @@ jobs:
         if: ${{ !cancelled() && matrix.task == 'test' && matrix.runtime == 'node' }}
         run: node scripts/fly/bootstrap-config.test.mjs
 
+      - name: Run the Fly credentials script's tests
+        if: ${{ !cancelled() && matrix.task == 'test' && matrix.runtime == 'node' }}
+        run: node scripts/fly/write-gcp-credentials.test.mjs
+
       - name: Postgres-backed integration suites actually ran
         if: matrix.task == 'test' && matrix.runtime == 'node'
         run: node scripts/ci/assert-pg-integration-ran.mjs "$OPENCLAW_VITEST_REPORT_DIR"

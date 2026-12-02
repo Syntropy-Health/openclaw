@@ -1,5 +1,9 @@
 import { type OpenClawConfig, loadConfig } from "../config/config.js";
 import { resolveOpenClawAgentDir } from "./agent-paths.js";
+import {
+  GOOGLE_VERTEX_FORWARD_COMPAT_MODELS,
+  GOOGLE_VERTEX_FORWARD_COMPAT_PROVIDER,
+} from "./model-forward-compat.js";
 import { ensureOpenClawModelsJson } from "./models-config.js";
 
 export type ModelCatalogEntry = {
@@ -54,6 +58,29 @@ function applyOpenAICodexSparkFallback(models: ModelCatalogEntry[]): void {
     id: OPENAI_CODEX_GPT53_SPARK_MODEL_ID,
     name: OPENAI_CODEX_GPT53_SPARK_MODEL_ID,
   });
+}
+
+/**
+ * The Vertex models that resolve by a forward-compat rule are not in pi-ai's catalog, and
+ * code that reads the catalog (does the model take images?) would treat them as unknown and
+ * send an image to the separate image-description path instead of to the model. List each
+ * one with the settings of the same template the rule copies.
+ */
+function applyGoogleVertexForwardCompat(models: ModelCatalogEntry[]): void {
+  const find = (id: string) =>
+    models.find(
+      (entry) =>
+        entry.provider === GOOGLE_VERTEX_FORWARD_COMPAT_PROVIDER && entry.id.toLowerCase() === id,
+    );
+  for (const [id, templateIds] of Object.entries(GOOGLE_VERTEX_FORWARD_COMPAT_MODELS)) {
+    if (find(id)) {
+      continue;
+    }
+    const template = templateIds.map(find).find(Boolean);
+    if (template) {
+      models.push({ ...template, id, name: id });
+    }
+  }
 }
 
 export function resetModelCatalogCacheForTest() {
@@ -127,6 +154,7 @@ export async function loadModelCatalog(params?: {
         models.push({ id, name, provider, contextWindow, reasoning, input });
       }
       applyOpenAICodexSparkFallback(models);
+      applyGoogleVertexForwardCompat(models);
 
       if (models.length === 0) {
         // If we found nothing, don't cache this result so we can try again.
