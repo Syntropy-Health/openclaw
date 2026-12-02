@@ -1,0 +1,4 @@
+{
+  "note": "The model providers that the committed deploy config (openclaw.json) may send content to. Adding a provider here is a declaration change: the published texts that name our model providers change with it. src/config/deployed-config.model.test.ts fails when openclaw.json names a provider that is not listed.",
+  "providers": ["anthropic", "google-vertex"]
+}

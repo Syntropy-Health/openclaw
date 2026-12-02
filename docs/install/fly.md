@@ -103,6 +103,39 @@ fly secrets set GOOGLE_API_KEY=...
 fly secrets set DISCORD_BOT_TOKEN=MTQ...
 ```
 
+### Google Vertex AI
+
+The `google-vertex` provider does not take an API key. It signs in with a Google service
+account and needs three values:
+
+```bash
+# The service-account JSON, base64 on one line. Give the account the
+# "Vertex AI User" role on the project and nothing else.
+fly secrets set OPENCLAW_GCP_CREDENTIALS_B64="$(base64 < service-account.json | tr -d '\n')"
+
+# The Google Cloud project that the model calls are billed to
+fly secrets set GOOGLE_CLOUD_PROJECT=your-project-id
+```
+
+`fly.toml` sets the other two: `GOOGLE_APPLICATION_CREDENTIALS` (the path of the
+credentials file) and `GOOGLE_CLOUD_LOCATION` (`global`). At boot,
+`scripts/fly/write-gcp-credentials.mjs` decodes the secret into that path, mode 0600, and
+logs one line. It logs nothing from the secret.
+
+Then choose a Vertex model as the default, for example:
+
+```bash
+fly ssh console -C "node dist/index.js config set agents.defaults.model.primary google-vertex/gemini-3.1-flash-lite"
+```
+
+- The model setting on the volume is yours: a deploy does not change it. The image's
+  `openclaw.json` sets the model only on a new, empty volume.
+- If the secret is missing or is not base64 of a credentials JSON, no file is written and
+  the gateway still boots. A turn on a Vertex model then fails with a missing-credentials
+  error. Look for the `[write-gcp-credentials]` line in `fly logs`.
+- The file is in `/tmp`, not on the volume, so it is written again at each boot and a
+  rotated secret takes effect at the next restart.
+
 **Notes:**
 
 - Non-loopback binds (`--bind lan`) require `OPENCLAW_GATEWAY_TOKEN` for security.

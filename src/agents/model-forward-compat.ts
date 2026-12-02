@@ -14,6 +14,14 @@ const ANTHROPIC_OPUS_TEMPLATE_MODEL_IDS = ["claude-opus-4-5", "claude-opus-4.5"]
 const ZAI_GLM5_MODEL_ID = "glm-5";
 const ZAI_GLM5_TEMPLATE_MODEL_IDS = ["glm-4.7"] as const;
 
+// Vertex Gemini models newer than pi-ai's built-in catalog. Each id here answered a
+// tool-call request on Vertex before it was added. An id not on this list stays an
+// unknown model: a typo must fail at configuration, not at the first request.
+const GOOGLE_VERTEX_FORWARD_COMPAT_MODELS: Record<string, readonly string[]> = {
+  "gemini-3.1-flash-lite": ["gemini-2.5-flash-lite", "gemini-2.5-flash"],
+  "gemini-3.5-flash-lite": ["gemini-2.5-flash-lite", "gemini-2.5-flash"],
+};
+
 const ANTIGRAVITY_OPUS_46_MODEL_ID = "claude-opus-4-6";
 const ANTIGRAVITY_OPUS_46_DOT_MODEL_ID = "claude-opus-4.6";
 const ANTIGRAVITY_OPUS_TEMPLATE_MODEL_IDS = ["claude-opus-4-5", "claude-opus-4.5"] as const;
@@ -235,6 +243,30 @@ function resolveAntigravityOpus46ForwardCompatModel(
   });
 }
 
+function resolveGoogleVertexGeminiForwardCompatModel(
+  provider: string,
+  modelId: string,
+  modelRegistry: ModelRegistry,
+): Model<Api> | undefined {
+  const normalizedProvider = normalizeProviderId(provider);
+  if (normalizedProvider !== "google-vertex") {
+    return undefined;
+  }
+  const trimmedModelId = modelId.trim();
+  const lower = trimmedModelId.toLowerCase();
+  if (!Object.hasOwn(GOOGLE_VERTEX_FORWARD_COMPAT_MODELS, lower)) {
+    return undefined;
+  }
+  return cloneFirstTemplateModel({
+    normalizedProvider,
+    trimmedModelId,
+    templateIds: [...GOOGLE_VERTEX_FORWARD_COMPAT_MODELS[lower]],
+    modelRegistry,
+    // The template's price belongs to another model. Zero states "not known" here.
+    patch: { cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+  });
+}
+
 export function resolveForwardCompatModel(
   provider: string,
   modelId: string,
@@ -244,6 +276,7 @@ export function resolveForwardCompatModel(
     resolveOpenAICodexGpt53FallbackModel(provider, modelId, modelRegistry) ??
     resolveAnthropicOpus46ForwardCompatModel(provider, modelId, modelRegistry) ??
     resolveZaiGlm5ForwardCompatModel(provider, modelId, modelRegistry) ??
-    resolveAntigravityOpus46ForwardCompatModel(provider, modelId, modelRegistry)
+    resolveAntigravityOpus46ForwardCompatModel(provider, modelId, modelRegistry) ??
+    resolveGoogleVertexGeminiForwardCompatModel(provider, modelId, modelRegistry)
   );
 }
