@@ -127,7 +127,10 @@ command. That command:
    credentials path, mode 0600, and logs one line. It logs nothing from the secret.
 2. removes the base64 secret from the environment, so the gateway's environment does not
    hold it. The credentials file itself stays readable by the gateway's user.
-3. sets `GOOGLE_APPLICATION_CREDENTIALS` to that path, only if the file was written.
+3. sets `GOOGLE_APPLICATION_CREDENTIALS` to that path, only if the file is there.
+
+The command names the path itself. If you change `OPENCLAW_GCP_CREDENTIALS_FILE`, change
+the path in the command to match, or the file is written and never used.
 
 Then choose a Vertex model as the default, and restart the gateway so it takes effect:
 

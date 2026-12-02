@@ -76,14 +76,22 @@ function refusal(secret, target) {
   return null;
 }
 
-/** An older file must not stay behind as the identity when this boot writes none. */
+/**
+ * An older credentials file must not stay behind as the identity when this boot writes
+ * none. Only a file that reads as a credentials file is removed: the path is configured,
+ * and a path set by mistake to some other file must not cost that file.
+ */
 function removeOlderFile(target) {
-  if (target && path.isAbsolute(target)) {
-    try {
+  if (!target || !path.isAbsolute(target)) {
+    return;
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(target, "utf8"));
+    if (parsed && typeof parsed === "object" && typeof parsed.type === "string") {
       fs.rmSync(target, { force: true });
-    } catch {
-      // A target that cannot be removed (a directory, no permission) is not a file we wrote.
     }
+  } catch {
+    // No file, not JSON, a directory, or no permission: nothing of ours to remove.
   }
 }
 
@@ -118,6 +126,7 @@ function main() {
     fs.renameSync(tmp, target);
   } catch (err) {
     fs.rmSync(tmp, { force: true });
+    removeOlderFile(target);
     // The code only: an fs message holds the path, and nothing else is needed.
     const code = err && typeof err === "object" && "code" in err ? String(err.code) : "error";
     log(`could not write the credentials file (${code}); it is not written`);

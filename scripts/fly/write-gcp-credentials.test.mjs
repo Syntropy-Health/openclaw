@@ -250,6 +250,23 @@ function test_aFailedWriteLeavesNothingBehind() {
   );
   assert(!out.includes(dir), "failed write: the log does not hold the path");
   assert(!out.includes("wrote the Google"), "failed write: no success line");
+  if (process.getuid?.() !== 0) {
+    // The directory cannot be written, so the temporary file cannot be created. An older
+    // credentials file there must not stay behind as the identity; it cannot be removed
+    // either, so the script must at least say the write failed and exit 0.
+    const locked = path.join(dir, "locked");
+    fs.mkdirSync(locked);
+    const stale = path.join(locked, "credentials.json");
+    fs.writeFileSync(stale, ACCOUNT);
+    fs.chmodSync(locked, 0o500);
+    const again = run({
+      OPENCLAW_GCP_CREDENTIALS_B64: b64(ACCOUNT),
+      OPENCLAW_GCP_CREDENTIALS_FILE: stale,
+    });
+    fs.chmodSync(locked, 0o700);
+    assert(again.status === 0, "directory not writable: exit 0");
+    assert(again.out.includes("could not write"), "directory not writable: the log says so");
+  }
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
@@ -266,7 +283,7 @@ function test_leavesAnExistingGoogleIdentityAlone() {
   for (const [name, extra] of Object.entries(cases)) {
     const dir = tmpDir();
     const target = path.join(dir, "credentials.json");
-    fs.writeFileSync(target, "an older file");
+    fs.writeFileSync(target, ACCOUNT);
     const { status, out } = run({
       OPENCLAW_GCP_CREDENTIALS_B64: b64(ACCOUNT),
       OPENCLAW_GCP_CREDENTIALS_FILE: target,
@@ -279,13 +296,19 @@ function test_leavesAnExistingGoogleIdentityAlone() {
   }
   const dir = tmpDir();
   const target = path.join(dir, "credentials.json");
-  fs.writeFileSync(target, "an older file");
+  fs.writeFileSync(target, ACCOUNT);
   run({ OPENCLAW_GCP_CREDENTIALS_FILE: target });
   assert(!fs.existsSync(target), "no secret: an older file is removed");
-  run({ OPENCLAW_GCP_CREDENTIALS_B64: "!!", OPENCLAW_GCP_CREDENTIALS_FILE: target });
-  fs.writeFileSync(target, "an older file");
+  fs.writeFileSync(target, ACCOUNT);
   run({ OPENCLAW_GCP_CREDENTIALS_B64: "!!", OPENCLAW_GCP_CREDENTIALS_FILE: target });
   assert(!fs.existsSync(target), "invalid secret: an older file is removed");
+  // A path set by mistake to some other file: only a credentials file is ever removed.
+  fs.writeFileSync(target, JSON.stringify({ gateway: { port: 3000 } }));
+  run({ OPENCLAW_GCP_CREDENTIALS_FILE: target });
+  assert(fs.existsSync(target), "no secret: a file that is not a credentials file is kept");
+  fs.writeFileSync(target, "not json");
+  run({ OPENCLAW_GCP_CREDENTIALS_FILE: target });
+  assert(fs.existsSync(target), "no secret: a file that is not JSON is kept");
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
