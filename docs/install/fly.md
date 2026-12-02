@@ -106,33 +106,47 @@ fly secrets set DISCORD_BOT_TOKEN=MTQ...
 ### Google Vertex AI
 
 The `google-vertex` provider does not take an API key. It signs in with a Google service
-account and needs three values:
+account and needs four values. Two are secrets that you set:
 
 ```bash
 # The service-account JSON, base64 on one line. Give the account the
 # "Vertex AI User" role on the project and nothing else.
-fly secrets set OPENCLAW_GCP_CREDENTIALS_B64="$(base64 < service-account.json | tr -d '\n')"
+# The value is piped in, so the key is never on a command line.
+printf 'OPENCLAW_GCP_CREDENTIALS_B64=%s\n' "$(base64 < service-account.json | tr -d '\n')" | fly secrets import
 
 # The Google Cloud project that the model calls are billed to
 fly secrets set GOOGLE_CLOUD_PROJECT=your-project-id
 ```
 
-`fly.toml` sets the other two: `GOOGLE_APPLICATION_CREDENTIALS` (the path of the
-credentials file) and `GOOGLE_CLOUD_LOCATION` (`global`). At boot,
-`scripts/fly/write-gcp-credentials.mjs` decodes the secret into that path, mode 0600, and
-logs one line. It logs nothing from the secret.
+The repository's `fly.toml` sets the other two in `[env]`: `GOOGLE_APPLICATION_CREDENTIALS`
+(the path of the credentials file) and `GOOGLE_CLOUD_LOCATION` (`global`). If you wrote
+your own `fly.toml` from the sample above, add both, and use the repository's `app`
+command. That command runs `scripts/fly/write-gcp-credentials.mjs` before the gateway: it
+decodes the secret into the credentials path, mode 0600, and logs one line. It logs nothing
+from the secret. The command then removes the secret from the environment, so the gateway
+process does not hold it.
 
-Then choose a Vertex model as the default, for example:
+Then choose a Vertex model as the default, and restart the gateway so it takes effect:
 
 ```bash
 fly ssh console -C "node dist/index.js config set agents.defaults.model.primary google-vertex/gemini-3.1-flash-lite"
+fly apps restart
 ```
+
+Use `config set` here. `models set` accepts only models in the bundled catalog, and it
+refuses a newer model that the gateway resolves by a forward-compat rule.
 
 - The model setting on the volume is yours: a deploy does not change it. The image's
   `openclaw.json` sets the model only on a new, empty volume.
 - If the secret is missing or is not base64 of a credentials JSON, no file is written and
   the gateway still boots. A turn on a Vertex model then fails with a missing-credentials
   error. Look for the `[write-gcp-credentials]` line in `fly logs`.
+- The credentials file is the process's default Google identity. Any other feature in the
+  gateway that signs in to Google without its own credentials uses this service account
+  too. If you use such a feature, give the account the role that feature needs as well.
+- The gateway does not yet pass a thinking level to `gemini-3.1-flash-lite` or
+  `gemini-3.5-flash-lite`: the model library does not recognise these ids, so the model's
+  own default applies whatever level a session asks for.
 - The file is in `/tmp`, not on the volume, so it is written again at each boot and a
   rotated secret takes effect at the next restart.
 
@@ -378,7 +392,7 @@ If none of them is usable, fix the broken file by hand (the `.replaced-*.bak` co
 Then put the normal command back. `fly deploy` resets it to the one in `fly.toml`; without a deploy:
 
 ```bash
-fly machine update <machine-id> --command "sh -c 'node /app/scripts/fly/bootstrap-config.mjs && exec node dist/index.js gateway --allow-unconfigured --port 3000 --bind lan'" -y
+fly machine update <machine-id> --command "sh -c 'node /app/scripts/fly/write-gcp-credentials.mjs; unset OPENCLAW_GCP_CREDENTIALS_B64; node /app/scripts/fly/bootstrap-config.mjs && exec node dist/index.js gateway --allow-unconfigured --port 3000 --bind lan'" -y
 ```
 
 A config with comments or trailing commas is valid: the gateway and the boot script both read it as JSON5.

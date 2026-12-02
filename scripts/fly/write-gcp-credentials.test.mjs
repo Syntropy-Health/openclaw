@@ -38,13 +38,38 @@ const ACCOUNT = JSON.stringify({
 });
 const b64 = (text) => Buffer.from(text, "utf8").toString("base64");
 
+/**
+ * Any piece of the secret in the output: the base64 as given (the form the script holds),
+ * or the decoded text. Checked on every run, so no case can forget it.
+ */
+function leaked(out, secret) {
+  const compact = (secret ?? "").replace(/\s+/g, "");
+  const forms = [compact];
+  if (compact) {
+    forms.push(Buffer.from(compact, "base64").toString("utf8"));
+  }
+  for (const form of forms) {
+    for (let i = 0; i + 16 <= form.length; i += 4) {
+      if (out.includes(form.slice(i, i + 16))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function run(env) {
   const base = { PATH: process.env.PATH ?? "" };
   const result = spawnSync(process.execPath, [SCRIPT], {
     env: { ...base, ...env },
     encoding: "utf8",
   });
-  return { status: result.status, out: `${result.stdout}${result.stderr}` };
+  const out = `${result.stdout}${result.stderr}`;
+  if (leaked(out, env.OPENCLAW_GCP_CREDENTIALS_B64)) {
+    fail += 1;
+    process.stdout.write("  FAIL a piece of the secret is in the output\n");
+  }
+  return { status: result.status, out };
 }
 
 function tmpDir() {
@@ -162,7 +187,107 @@ function test_replacesAnOlderFileAndNeverWritesThroughALink() {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+function test_acceptsBase64WrappedInLines() {
+  // `base64` on Linux wraps at 76 columns; a secret pasted that way must still work.
+  const dir = tmpDir();
+  const target = path.join(dir, "credentials.json");
+  const wrapped = b64(ACCOUNT).replace(/(.{76})/g, "$1\n");
+  assert(wrapped.includes("\n"), "wrapped secret: the input has line breaks");
+  const { status } = run({
+    OPENCLAW_GCP_CREDENTIALS_B64: wrapped,
+    GOOGLE_APPLICATION_CREDENTIALS: target,
+  });
+  assert(status === 0, "wrapped secret: exit 0");
+  assert(
+    fs.existsSync(target) && fs.readFileSync(target, "utf8") === ACCOUNT,
+    "wrapped secret: the file holds the decoded secret",
+  );
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+function test_refusesCharactersThatAreNotBase64() {
+  // Node's decoder skips characters outside the alphabet, so this still decodes to the
+  // account JSON: only the script's own character check refuses it.
+  const dir = tmpDir();
+  const target = path.join(dir, "credentials.json");
+  const good = b64(ACCOUNT);
+  const dirty = `${good.slice(0, 20)}!.${good.slice(20)}`;
+  assert(
+    Buffer.from(dirty, "base64").toString("utf8") === ACCOUNT,
+    "stray characters: the input would decode to the account if it were let through",
+  );
+  const { status, out } = run({
+    OPENCLAW_GCP_CREDENTIALS_B64: dirty,
+    GOOGLE_APPLICATION_CREDENTIALS: target,
+  });
+  assert(status === 0, "stray characters: exit 0");
+  assert(!fs.existsSync(target), "stray characters: nothing is written");
+  assert(out.includes("not written"), "stray characters: the log says so");
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+function test_aFailedWriteLeavesNothingBehind() {
+  if (process.platform === "win32") {
+    return;
+  }
+  // The target is a directory that is not empty, so the rename fails after the temporary
+  // file (which holds the key) has been written.
+  const dir = tmpDir();
+  const target = path.join(dir, "credentials.json");
+  fs.mkdirSync(target);
+  fs.writeFileSync(path.join(target, "occupied"), "x");
+  const { status, out } = run({
+    OPENCLAW_GCP_CREDENTIALS_B64: b64(ACCOUNT),
+    GOOGLE_APPLICATION_CREDENTIALS: target,
+  });
+  assert(status === 0, "failed write: exit 0, so the gateway still boots");
+  assert(fs.statSync(target).isDirectory(), "failed write: the target is untouched");
+  const leftovers = fs.readdirSync(dir).filter((name) => name.includes(".tmp-"));
+  assert(leftovers.length === 0, "failed write: no temporary file holding the key is left");
+  assert(
+    /could not write the credentials file \([A-Z]+\); it is not written/.test(out),
+    "failed write: the log gives the error code",
+  );
+  assert(!out.includes(dir), "failed write: the log does not hold the path");
+  assert(!out.includes("wrote the Google"), "failed write: no success line");
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+function test_theFlyCommandRunsTheScriptBeforeTheGateway() {
+  // The provider looks for the credentials file once, when the gateway starts. So the
+  // order in the Fly command is part of the contract, and so is the copy in the guide
+  // that an operator pastes to put the command back.
+  const root = path.join(path.dirname(SCRIPT), "..", "..");
+  const toml = fs.readFileSync(path.join(root, "fly.toml"), "utf8");
+  const command = toml.match(/^app = "(sh -c '[^"]+')"$/m)?.[1] ?? "";
+  assert(command !== "", "fly.toml: the app process is one sh -c command");
+  const at = (text) => command.indexOf(text);
+  const write = at("node /app/scripts/fly/write-gcp-credentials.mjs;");
+  const unset = at("unset OPENCLAW_GCP_CREDENTIALS_B64;");
+  const boot = at("node /app/scripts/fly/bootstrap-config.mjs &&");
+  const gateway = at("exec node dist/index.js gateway");
+  assert(
+    write >= 0,
+    "fly.toml: the credentials script runs, and its failure does not stop the boot",
+  );
+  assert(unset > write, "fly.toml: the secret leaves the environment once the file is written");
+  assert(boot > unset, "fly.toml: the config boot script runs after it");
+  assert(
+    gateway > boot,
+    "fly.toml: the gateway starts last, without the secret in its environment",
+  );
+  const guide = fs.readFileSync(path.join(root, "docs", "install", "fly.md"), "utf8");
+  assert(
+    guide.includes(`--command "${command}"`),
+    "docs/install/fly.md: the recovery step restores the same command as fly.toml",
+  );
+}
+
 test_writesTheFilePrivately();
+test_acceptsBase64WrappedInLines();
+test_refusesCharactersThatAreNotBase64();
+test_aFailedWriteLeavesNothingBehind();
+test_theFlyCommandRunsTheScriptBeforeTheGateway();
 test_noSecretWritesNothing();
 test_noTargetWritesNothing();
 test_invalidSecretWritesNothing();
